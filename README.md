@@ -60,6 +60,10 @@ godot --path . --resolution 1920x1080 --disable-vsync --script res://tests/smoke
 
 Add `--capture=/path/to/existing/directory` at the end to save screenshots of the title screen, race, and results.
 
+## License
+
+The original Northline Rally game code is licensed under the [MIT License](LICENSE). Asset credits and the terms for third-party assets are listed below.
+
 ## Asset credits
 
 - TARANTULA created the original Lancia Delta model and body texture under CC BY 4.0. Northline Rally adapts the model for steering, wheel animation, and working lights. [Vehicle credits](assets/vehicles/lancia_delta/ATTRIBUTION.md)

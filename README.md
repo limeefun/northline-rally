@@ -1,21 +1,18 @@
 # Northline Rally
 
-Northline Rally is a 3D gravel time trial built in Godot 4.8. Race a Lancia Delta HF Integrale Evo 2 or the original Northline Coupé along High Pass, a 1.99 km alpine stage. Clear four checkpoints and cross the finish to set a time. The game saves your personal best locally.
+Race a Lancia Delta or Northline Coupé down High Pass, a 1.99 km alpine gravel time trial. Follow the pace notes, clear four checkpoints and beat your personal best.
 
-![Lancia Delta racing through the High Pass stage](docs/screenshots/race.jpg)
+![Northline Rally gameplay showing a gravel corner, pace notes and the stage results](docs/screenshots/gameplay.gif)
 
 ## How to play
 
-1. Install [Godot 4.8](https://godotengine.org/download/) and clone or download this repository.
-2. In the Godot Project Manager, choose **Import** and select `project.godot` in the repository root.
-3. Open the project, wait for the asset import to finish, and press **F5**.
-4. Press **Enter** to start a run. Press **V** on the title screen to change cars.
+Press **Enter** to start and **V** on the title screen to change cars. The interface is in Russian and the game saves your best time locally.
 
-The game includes its models and textures and runs offline after import. The in-game interface is in Russian.
+### Run from source
 
-### Run from a terminal
+Install [Godot 4.8](https://godotengine.org/download/archive/4.8-stable/), clone or download this repository, and import `project.godot` in the Godot Project Manager. Wait for the asset import to finish and press **F5**. The project bundles its models and textures and runs offline after import.
 
-From the repository root, import the assets once and launch the game.
+From the repository root, you can also import and run it from a terminal.
 
 ```sh
 godot --headless --editor --path . --import

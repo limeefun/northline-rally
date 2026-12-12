@@ -44,6 +44,11 @@ On macOS, use `/Applications/Godot.app/Contents/MacOS/Godot` in place of `godot`
 | --- | --- |
 | ![Northline Rally title screen and vehicle selector](docs/screenshots/menu.jpg) | ![High Pass finish screen with the stage time](docs/screenshots/finish.jpg) |
 
+## Under the hood
+
+- [How High Pass generates pace notes](docs/pace-notes.md) follows one real turn from the road centerline to the HUD.
+- [Stage generation](scripts/rally_stage.gd), [pace-note logic](scripts/rally.gd#L343), and the [automated stage drive](tests/smoke.gd).
+
 ## Testing
 
 After importing the assets, run the automated full-stage drive from the repository root. It checks vehicle selection, checkpoints, recovery, pause and restart, headlights, and record persistence.

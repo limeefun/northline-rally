@@ -44,6 +44,21 @@ On macOS, use `/Applications/Godot.app/Contents/MacOS/Godot` in place of `godot`
 | --- | --- |
 | ![Northline Rally title screen and vehicle selector](docs/screenshots/menu.jpg) | ![High Pass finish screen with the stage time](docs/screenshots/finish.jpg) |
 
+## Roadmap
+
+### Planned for 0.2
+
+- [ ] **Personal-best ghost.** Race against a replay of your fastest run and see how far ahead or behind you are at each checkpoint.
+- [ ] **Voiced co-driver cues.** Hear the upcoming turn direction and severity so you can keep your eyes on the road.
+
+### Future ideas
+
+- **Second rally stage.** Tight hairpins, elevation changes, and a climb from the forest to an open alpine pass.
+- **Distinct car handling.** Give the Lancia Delta and Northline Coupé different traction on corner exit, braking stability, and handbrake response.
+- **Gamepad support and graphics presets.** Add adjustable stick dead zones and quality settings for 1080p play.
+- **Weather and night stages.** Add rain, fog, and night runs. Wet gravel changes braking distances and how the car slides.
+- **Championship mode.** Link several stages with a combined time and repairs between runs.
+
 ## Under the hood
 
 - [How High Pass generates pace notes](docs/pace-notes.md) follows one real turn from the road centerline to the HUD.

@@ -1,13 +1,18 @@
-# Russian co-driver recordings
+# Radio co-driver recordings (English and Russian)
 
-The twelve mono WAV files in this folder were generated using [Piper TTS](https://github.com/OHF-Voice/piper1-gpl) 1.9.2 and the [ru_RU-dmitri-medium voice](https://huggingface.co/rhasspy/piper-voices/tree/main/ru/ru_RU/dmitri/medium). The [voice collection](https://huggingface.co/rhasspy/piper-voices) is MIT licensed. The Russian training dataset is CC0, as stated in the [voice model card](https://huggingface.co/rhasspy/piper-voices/blob/main/ru/ru_RU/dmitri/medium/MODEL_CARD).
+The game contains 24 original, synthetic pace calls, in `en` and `ru`. The direction comes first, followed by the turn severity from one to six. They were generated using [Piper TTS](https://github.com/OHF-Voice/piper1-gpl) 1.9.2 with two single-speaker medium models from the MIT-licensed [Piper voices collection](https://huggingface.co/rhasspy/piper-voices).
 
-The model runs at 22,050 Hz. Each recording contains the spoken direction and severity, using `Левый` for left, `Правый` for right, and `один`, `два`, `три`, `четыре`, `пять`, `шесть` for levels 1–6. The recordings were generated with length scale 0.83, noise scale 0.5 and noise-w scale 0.333. For example, from this folder with Piper and the model installed:
+- English: [`en_US-joe-medium`](https://huggingface.co/rhasspy/piper-voices/blob/main/en/en_US/joe/medium/MODEL_CARD), CC0 training dataset.
+- Russian: [`ru_RU-dmitri-medium`](https://huggingface.co/rhasspy/piper-voices/blob/main/ru/ru_RU/dmitri/medium/MODEL_CARD), CC0 training dataset.
+
+The English synthesis uses a phoneme length scale of 0.82 and the Russian synthesis uses 0.78. Noise scale is 0.48, phoneme-width noise scale is 0.28. For example, with Piper and the voice model installed:
 
 ```sh
-printf 'Левый один.\n' | python -m piper --model /path/to/ru_RU-dmitri-medium.onnx --length-scale 0.83 --noise-scale 0.5 --noise-w-scale 0.333 --output-file left_1.wav
+printf 'Right six.\n' | python -m piper_tts --model /path/to/en_US-joe-medium.onnx --length-scale 0.82 --noise-scale 0.48 --noise-w-scale 0.28 --output-file right_6.wav
 ```
 
-To reduce the call latency, the recordings were trimmed to 45 ms before the first 10 ms window above 0.002 RMS and 100 ms after the last such window. A 5 ms half-cosine fade was applied at both edges.
+The radio sound is baked into every recording. The signal is high-passed at 260 Hz, low-passed at 3.9 kHz, lightly boosted around 1.8 kHz and compressed at a 3.5:1 ratio with a short attack and release. Soft saturation, a faint band-limited noise bed and edge fades add radio character. The processing was done before encoding, so the game does not need to run audio effects during driving.
 
-The game bundles the recordings, so players can hear them offline on all supported platforms without installing Piper or downloading a model.
+The files use Ogg Vorbis, mono, 22,050 Hz, encoded with libvorbis 1.3.7 using a VBR quality value of 0.30 (`oggenc -q 3`). This conforms to [Godot's audio import guidance](https://docs.godotengine.org/en/4.5/tutorials/assets_pipeline/importing_audio_samples.html) for speech and to [Xiph's Vorbis guidance](https://xiph.org/vorbis/doc/vorbisenc/overview.html) favoring quality-controlled variable bitrate. The audio packet payload measures 38–48 kb/s (44 kb/s mean). The small separate files include substantial Ogg setup headers, so their total file bitrate is higher (77–98 kb/s). The combined audio size is 177,356 bytes. Decoded clip durations are 0.56–0.90 seconds with peak levels between −4.1 and −2.2 dBFS without clipped samples.
+
+The game bundles only the final Ogg recordings, so players can hear them offline without any speech model or network request.

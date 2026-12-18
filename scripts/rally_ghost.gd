@@ -14,6 +14,7 @@ const CUT := 12
 var best_samples := PackedFloat32Array()
 var best_splits := PackedFloat32Array()
 var best_vehicle := Car.Vehicle.DELTA
+var _best_replay_seconds := 0.0
 var run_samples := PackedFloat32Array()
 var run_splits := PackedFloat32Array()
 var run_vehicle := Car.Vehicle.DELTA
@@ -36,6 +37,14 @@ func _ready() -> void:
 
 func has_replay() -> bool:
 	return not best_samples.is_empty()
+
+
+func best_replay_time() -> float:
+	return _best_replay_seconds if has_replay() else 0.0
+
+
+func replay_position() -> Vector3:
+	return _model.global_position if is_instance_valid(_model) else Vector3.ZERO
 
 
 func begin_run(car: Car) -> void:
@@ -78,10 +87,11 @@ func split_delta(index: int, result_time: float) -> float:
 	return result_time - best_splits[index]
 
 
-func set_best() -> void:
+func set_best(result_time: float) -> void:
 	best_samples = run_samples.duplicate()
 	best_splits = run_splits.duplicate()
 	best_vehicle = run_vehicle
+	_best_replay_seconds = result_time
 	_build_model()
 
 
@@ -89,8 +99,14 @@ func load_replay(record: ConfigFile, result_time: float, gate_count: int) -> voi
 	hide()
 	best_samples.clear()
 	best_splits.clear()
+	_best_replay_seconds = 0.0
 	var version: Variant = record.get_value(SECTION, "ghost_version", 0)
-	if result_time <= 0.0 or version != VERSION:
+	if version != VERSION:
+		return
+	# Older recordings shared their time with the historic scalar record. A newer
+	# recording can be slower while the player is building a replay of their best run.
+	var seconds: Variant = record.get_value(SECTION, "ghost_seconds", result_time)
+	if not (seconds is float or seconds is int) or not is_finite(float(seconds)) or float(seconds) <= 0.0:
 		return
 	var vehicle: Variant = record.get_value(SECTION, "ghost_vehicle", -1)
 	var samples: Variant = record.get_value(SECTION, "ghost_samples", PackedFloat32Array())
@@ -99,16 +115,18 @@ func load_replay(record: ConfigFile, result_time: float, gate_count: int) -> voi
 		return
 	if not samples is PackedFloat32Array or not splits is PackedFloat32Array:
 		return
-	if not _valid_samples(samples, result_time) or not _valid_splits(splits, result_time, gate_count):
+	if not _valid_samples(samples, float(seconds)) or not _valid_splits(splits, float(seconds), gate_count):
 		return
 	best_vehicle = vehicle as Car.Vehicle
 	best_samples = samples
 	best_splits = splits
+	_best_replay_seconds = float(seconds)
 	_build_model()
 
 
 func write_replay(record: ConfigFile) -> void:
 	record.set_value(SECTION, "ghost_version", VERSION)
+	record.set_value(SECTION, "ghost_seconds", _best_replay_seconds)
 	record.set_value(SECTION, "ghost_vehicle", best_vehicle)
 	record.set_value(SECTION, "ghost_samples", best_samples)
 	record.set_value(SECTION, "ghost_splits", best_splits)

@@ -16,6 +16,7 @@ const RECOVERY_PENALTY := 3.0
 const GATE_WINDOW := 7.0
 const PACE_NOTE_LOOKAHEAD := 150.0
 const RECORD_PATH := "user://high-pass.cfg"
+const SETTINGS_PATH := "user://settings.cfg"
 const INPUT_KEYS := {
 	&"throttle": [KEY_W, KEY_UP],
 	&"brake": [KEY_S, KEY_DOWN],
@@ -30,6 +31,7 @@ const INPUT_KEYS := {
 	&"stage_mute": [KEY_M],
 	&"stage_headlights": [KEY_H],
 	&"stage_vehicle": [KEY_V],
+	&"stage_settings": [KEY_F1],
 }
 const INPUT_COMMANDS := {
 	&"stage_accept": &"primary",
@@ -40,6 +42,7 @@ const INPUT_COMMANDS := {
 	&"stage_mute": &"mute",
 	&"stage_headlights": &"headlights",
 	&"stage_vehicle": &"vehicle",
+	&"stage_settings": &"settings",
 }
 
 class PaceNote:
@@ -66,6 +69,9 @@ var penalty := 0.0
 var best_time := 0.0
 var new_record := false
 var record_path := RECORD_PATH
+var settings_path := SETTINGS_PATH
+var interface_language := "en"
+var codriver_language := "en"
 var finish_distance := 0.0
 var distance_along := 0.0
 var lateral_distance := 0.0
@@ -84,6 +90,8 @@ var next_note := 0
 var spoken_notes := PackedByteArray()
 var has_split_delta := false
 var last_split_delta := 0.0
+var ghost_progress := 0.0
+var ghost_progress_visible := false
 var dust: GPUParticles3D
 var quit_requested := false
 var _hud_display := HUD.DisplayState.new()
@@ -92,6 +100,10 @@ var _hud_display := HUD.DisplayState.new()
 func _ready() -> void:
 	process_physics_priority = 10
 	_register_input()
+	# Alternate record paths are used by isolated sessions and tests.
+	if settings_path == SETTINGS_PATH and record_path != RECORD_PATH:
+		settings_path = record_path + ".settings.cfg"
+	_load_settings()
 	if DisplayServer.get_name() != "headless":
 		get_window().min_size = Vector2i(800, 450)
 		get_tree().auto_accept_quit = false
@@ -117,6 +129,8 @@ func _ready() -> void:
 	add_child(camera)
 	sound = Sound.new()
 	add_child(sound)
+	sound.codriver_language = codriver_language
+	sound.set_menu_active(true)
 	ghost = Ghost.new()
 	add_child(ghost)
 	_build_dust()
@@ -143,6 +157,13 @@ func _register_input() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if phase == Phase.SETTINGS:
+		if event.is_action_pressed(&"stage_mute"):
+			_command(&"mute")
+			get_viewport().set_input_as_handled()
+		elif hud.handle_settings_input(event):
+			get_viewport().set_input_as_handled()
+		return
 	for action: StringName in INPUT_COMMANDS:
 		if not event.is_action_pressed(action):
 			continue
@@ -155,6 +176,16 @@ func _command(command: StringName) -> void:
 	if quit_requested:
 		return
 	match command:
+		&"settings":
+			if phase == Phase.MENU:
+				phase = Phase.SETTINGS
+				_update_hud()
+		&"back":
+			if phase == Phase.SETTINGS:
+				_go_to_menu()
+		&"interface_en", &"interface_ru", &"codriver_en", &"codriver_ru":
+			if phase == Phase.SETTINGS:
+				_change_language(command)
 		&"primary":
 			match phase:
 				Phase.MENU, Phase.FINISHED:
@@ -170,7 +201,7 @@ func _command(command: StringName) -> void:
 				Phase.FINISHED:
 					_go_to_menu()
 		&"restart":
-			if phase != Phase.MENU:
+			if phase != Phase.MENU and phase != Phase.SETTINGS:
 				_start()
 		&"recover":
 			if phase == Phase.RACING:
@@ -207,6 +238,7 @@ func _quit_game(exit_status := 0) -> void:
 
 func _start() -> void:
 	phase = Phase.COUNTDOWN
+	sound.set_menu_active(false)
 	countdown = COUNTDOWN_SECONDS
 	elapsed = 0.0
 	penalty = 0.0
@@ -221,6 +253,7 @@ func _start() -> void:
 	spoken_notes.fill(0)
 	has_split_delta = false
 	last_split_delta = 0.0
+	ghost_progress_visible = false
 	alert = ""
 	alert_seconds = 0.0
 	go_seconds = 0.0
@@ -251,10 +284,12 @@ func _resume() -> void:
 
 func _go_to_menu() -> void:
 	phase = Phase.MENU
+	sound.set_menu_active(true)
 	car.process_mode = Node.PROCESS_MODE_INHERIT
 	car.drive_enabled = false
 	dust.speed_scale = 1.0
 	ghost.hide()
+	ghost_progress_visible = false
 	sound.stop_note()
 	_place_car(SPAWN_DISTANCE)
 
@@ -283,7 +318,7 @@ func _recover() -> void:
 	for index in pace_notes.size():
 		if pace_notes[index].distance - distance_along > PACE_NOTE_LOOKAHEAD:
 			spoken_notes[index] = 0
-	_notify("ВОЗВРАТ НА ТРАССУ  +3 С", 2.5)
+	_notify(_localized("RECOVERED TO ROAD  +3 S", "ВОЗВРАТ НА ТРАССУ  +3 С"), 2.5)
 
 
 func _physics_process(delta: float) -> void:
@@ -298,6 +333,9 @@ func _physics_process(delta: float) -> void:
 			_update_stage(delta)
 			if phase == Phase.RACING:
 				ghost.advance(elapsed + penalty)
+				ghost_progress_visible = ghost.visible
+				if ghost_progress_visible:
+					ghost_progress = stage.project(ghost.replay_position()).x / finish_distance
 				_update_codriver()
 
 
@@ -345,7 +383,8 @@ func _update_stage(delta: float) -> void:
 		_finish()
 	else:
 		var split := "%d/%d" % [next_gate, gates.size() - 1]
-		_notify("ОТСЕЧКА  %s   %s" % [split, HUD.format_time(elapsed + penalty)], 1.9)
+		_notify(_localized("CHECKPOINT  %s   %s", "ОТСЕЧКА  %s   %s")
+			% [split, HUD.format_time(elapsed + penalty)], 1.9)
 
 
 func _finish() -> void:
@@ -355,9 +394,12 @@ func _finish() -> void:
 	sound.stop_note()
 	var result := elapsed + penalty
 	new_record = best_time <= 0.0 or result < best_time
+	var new_replay := not ghost.has_replay() or result + 0.0005 < ghost.best_replay_time()
 	if new_record:
 		best_time = result
-		ghost.set_best()
+	if new_replay:
+		ghost.set_best(result)
+	if new_record or new_replay:
 		var record := ConfigFile.new()
 		record.set_value("high_pass", "best_seconds", best_time)
 		ghost.write_replay(record)
@@ -379,6 +421,54 @@ func _load_record() -> void:
 		if (seconds is float or seconds is int) and is_finite(float(seconds)):
 			best_time = maxf(0.0, float(seconds))
 		ghost.load_replay(record, best_time, gates.size())
+		if ghost.has_replay() and (best_time <= 0.0 or ghost.best_replay_time() < best_time):
+			best_time = ghost.best_replay_time()
+
+
+func _load_settings() -> void:
+	var config := ConfigFile.new()
+	if config.load(settings_path) != OK:
+		return
+	var interface_value: Variant = config.get_value("language", "interface", "en")
+	var codriver_value: Variant = config.get_value("language", "codriver", "en")
+	if interface_value is String and interface_value in ["en", "ru"]:
+		interface_language = interface_value
+	if codriver_value is String and codriver_value in ["en", "ru"]:
+		codriver_language = codriver_value
+
+
+func _change_language(command: StringName) -> void:
+	var interface_choice := command == &"interface_en" or command == &"interface_ru"
+	var language := "ru" if command == &"interface_ru" or command == &"codriver_ru" else "en"
+	if interface_choice:
+		if interface_language == language:
+			return
+		interface_language = language
+	else:
+		if codriver_language == language:
+			return
+		codriver_language = language
+		sound.codriver_language = codriver_language
+	_update_hud()
+	_save_settings()
+
+
+func _save_settings() -> void:
+	var config := ConfigFile.new()
+	config.set_value("language", "interface", interface_language)
+	config.set_value("language", "codriver", codriver_language)
+	var temporary_path := "%s.%d.tmp" % [settings_path, OS.get_process_id()]
+	var status := config.save(temporary_path)
+	if status == OK:
+		status = DirAccess.rename_absolute(temporary_path, settings_path)
+	if status != OK:
+		if FileAccess.file_exists(temporary_path):
+			DirAccess.remove_absolute(temporary_path)
+		push_warning("Could not save language settings: " + error_string(status))
+
+
+func _localized(english: String, russian: String) -> String:
+	return russian if interface_language == "ru" else english
 
 
 func _notify(message: String, seconds: float) -> void:
@@ -426,7 +516,7 @@ func _update_codriver() -> void:
 
 
 func _process(delta: float) -> void:
-	if phase != Phase.MENU and phase != Phase.PAUSED:
+	if phase != Phase.MENU and phase != Phase.SETTINGS and phase != Phase.PAUSED:
 		_update_camera(delta)
 	var driving := phase == Phase.RACING or phase == Phase.FINISHED
 	dust.emitting = driving and car.speed_kph > 20.0
@@ -436,12 +526,14 @@ func _process(delta: float) -> void:
 	stage.update_car_contact(car_pose)
 	var load_amount := Input.get_action_strength(&"throttle") if phase == Phase.RACING else 0.0
 	sound.update_car(delta, car.speed_kph, car.gear, load_amount, car.on_gravel,
-			phase != Phase.PAUSED and phase != Phase.MENU)
+			phase != Phase.PAUSED and phase != Phase.MENU and phase != Phase.SETTINGS)
 	_update_hud()
 
 
 func _update_hud() -> void:
 	_hud_display.phase = phase
+	_hud_display.interface_language = interface_language
+	_hud_display.codriver_language = codriver_language
 	_hud_display.total_time = maxf(0.0, elapsed + penalty)
 	_hud_display.best_time = best_time
 	_hud_display.penalty = penalty
@@ -455,6 +547,9 @@ func _update_hud() -> void:
 	_hud_display.muted = sound.muted
 	_hud_display.headlights = car.headlights_on
 	_hud_display.has_ghost = ghost.has_replay()
+	_hud_display.ghost_time = ghost.best_replay_time()
+	_hud_display.ghost_progress = ghost_progress
+	_hud_display.show_ghost_progress = ghost_progress_visible and (phase == Phase.RACING or phase == Phase.PAUSED)
 	_hud_display.has_split_delta = has_split_delta
 	_hud_display.split_delta = last_split_delta
 	_hud_display.checkpoint = next_gate
@@ -475,9 +570,9 @@ func _hud_notice() -> String:
 	if phase != Phase.RACING:
 		return ""
 	if distance_along > gates[next_gate] + GATE_WINDOW:
-		return "ПРОПУЩЕНА ОТСЕЧКА  ·  BACKSPACE"
+		return _localized("MISSED CHECKPOINT  ·  BACKSPACE", "ПРОПУЩЕНА ОТСЕЧКА  ·  BACKSPACE")
 	if lateral_distance > stage.road_half_width + 5.0:
-		return "ВЕРНИТЕСЬ НА ТРАССУ  ·  BACKSPACE"
+		return _localized("RETURN TO THE ROAD  ·  BACKSPACE", "ВЕРНИТЕСЬ НА ТРАССУ  ·  BACKSPACE")
 	return ""
 
 

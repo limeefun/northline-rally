@@ -2,17 +2,18 @@ extends "res://tests/smoke.gd"
 
 const Ghost := preload("res://scripts/rally_ghost.gd")
 const Sound := preload("res://scripts/rally_sound.gd")
+const LEGACY_BEST := 73.01666666666381
 
 
 func _run() -> void:
 	game = MAIN.instantiate()
 	game.record_path = OS.get_temp_dir().path_join("northline-02-test-%d.cfg" % OS.get_process_id())
 	var legacy := ConfigFile.new()
-	legacy.set_value("high_pass", "best_seconds", 1000.0)
+	legacy.set_value("high_pass", "best_seconds", LEGACY_BEST)
 	_check(legacy.save(game.record_path) == OK, "Create an original-format record")
 	root.add_child(game)
 	await _frames(4)
-	_check(game.best_time == 1000.0 and not game.ghost.has_replay(), "Legacy records retain their time without a fabricated ghost")
+	_check(is_equal_approx(game.best_time, LEGACY_BEST) and not game.ghost.has_replay(), "Legacy records retain their time without a fabricated ghost")
 	await _check_codriver()
 	await _record_first_run()
 	if game.phase != Rally.Phase.FINISHED:
@@ -24,6 +25,7 @@ func _run() -> void:
 		_finish_test()
 		return
 	await _check_slower_result()
+	_check_legacy_replay()
 	_check_failed_save()
 	_check_bad_replay()
 	_finish_test()
@@ -32,14 +34,20 @@ func _run() -> void:
 func _check_codriver() -> void:
 	var sound := game.sound
 	var all_cues_valid := true
-	for side in [true, false]:
-		for level in range(1, 7):
-			var cues: Array = Sound.LEFT_CUES if side else Sound.RIGHT_CUES
-			all_cues_valid = all_cues_valid and sound.speak_note(side, level)
-			all_cues_valid = all_cues_valid and sound.codriver_player.stream == cues[level - 1]
-			all_cues_valid = all_cues_valid and cues[level - 1].get_length() > 0.55
-			sound.stop_note()
-	_check(all_cues_valid, "All twelve Russian direction/severity recordings can be selected")
+	for language in ["en", "ru"]:
+		sound.codriver_language = language
+		var left_cues: Array = Sound.LEFT_CUES if language == "en" else Sound.RU_LEFT_CUES
+		var right_cues: Array = Sound.RIGHT_CUES if language == "en" else Sound.RU_RIGHT_CUES
+		for side in [true, false]:
+			for level in range(1, 7):
+				var cues := left_cues if side else right_cues
+				var clip: AudioStream = cues[level - 1]
+				all_cues_valid = all_cues_valid and sound.speak_note(side, level)
+				all_cues_valid = all_cues_valid and sound.codriver_player.stream == clip
+				all_cues_valid = all_cues_valid and clip is AudioStreamOggVorbis and clip.get_length() > 0.35
+				sound.stop_note()
+	_check(all_cues_valid, "All twenty-four Russian and English OGG direction/severity recordings can be selected")
+	sound.codriver_language = "en"
 	_key(KEY_ENTER)
 	await _frames(185)
 	var note := game.pace_notes[0]
@@ -81,9 +89,10 @@ func _record_first_run() -> void:
 	await _frames(2)
 	_check(is_equal_approx(game.penalty, 3.0), "A recovery adds three seconds to the recorded timeline")
 	await _drive_stage()
-	_check(game.phase == Rally.Phase.FINISHED and game.new_record, "Full first drive sets a new best")
-	_check(game.ghost.has_replay() and game.ghost.best_vehicle == Rally.Car.Vehicle.DELTA, "First valid best captures the selected Lancia")
-	_check(game.ghost.best_splits.size() == game.gates.size() and absf(game.ghost.best_splits[-1] - game.best_time) < 0.01,
+	_check(game.phase == Rally.Phase.FINISHED and not game.new_record and is_equal_approx(game.best_time, LEGACY_BEST),
+		"A slower complete drive preserves the faster historic result")
+	_check(game.ghost.has_replay() and game.ghost.best_vehicle == Rally.Car.Vehicle.DELTA, "The first valid finish captures a ghost even without beating the old record")
+	_check(game.ghost.best_splits.size() == game.gates.size() and absf(game.ghost.best_splits[-1] - game.ghost.best_replay_time()) < 0.01,
 		"All four checkpoints and finish are recorded in result time")
 	_check(game.spoken_notes.count(1) == game.pace_notes.size(), "All scheduled turn cues are called during a complete drive")
 
@@ -92,6 +101,9 @@ func _check_saved_replay() -> void:
 	var captured := game.ghost.best_samples.duplicate()
 	var config := ConfigFile.new()
 	_check(config.load(game.record_path) == OK, "Replay and record time share a readable save file")
+	_check(is_equal_approx(float(config.get_value("high_pass", "best_seconds", 0.0)), LEGACY_BEST)
+		and is_equal_approx(float(config.get_value("high_pass", "ghost_seconds", 0.0)), game.ghost.best_replay_time()),
+		"A slower recorded ghost and an older record time persist independently")
 	game.ghost.best_samples.clear()
 	game.ghost.best_splits.clear()
 	game._load_record()
@@ -115,7 +127,7 @@ func _check_saved_replay() -> void:
 
 
 func _check_replay_and_improve() -> void:
-	var previous_best := game.best_time
+	var previous_best := game.ghost.best_replay_time()
 	_key(KEY_ESCAPE)
 	await _frames(3)
 	_key(KEY_V)
@@ -153,15 +165,17 @@ func _check_replay_and_improve() -> void:
 		"Restart clears the run, hides and reuses the saved ghost")
 	await _frames(183)
 	await _drive_stage()
-	_check(game.phase == Rally.Phase.FINISHED and game.best_time < previous_best and game.new_record,
-		"A faster complete run replaces the previous record")
+	_check(game.phase == Rally.Phase.FINISHED and game.ghost.best_replay_time() < previous_best
+		and is_equal_approx(game.best_time, LEGACY_BEST) and not game.new_record,
+		"A faster complete run improves the replay and preserves the historic best")
 	_check(game.has_split_delta and game.last_split_delta < 0.0 and game.ghost.best_vehicle == Rally.Car.Vehicle.NORTHLINE,
-		"Finish compares against the previous best and records the faster car")
+		"Finish compares against the previous ghost and records the faster car")
 	_check(game.ghost._model is not DeltaModel, "New replay uses the Northline model")
 
 
 func _check_slower_result() -> void:
 	var best := game.best_time
+	var replay_best := game.ghost.best_replay_time()
 	var samples := game.ghost.best_samples.duplicate()
 	_key(KEY_ENTER)
 	await _frames(185)
@@ -170,10 +184,27 @@ func _check_slower_result() -> void:
 	await _drive_stage()
 	_check(game.phase == Rally.Phase.FINISHED and not game.new_record and game.best_time == best,
 		"Slower completed run preserves the best time")
-	_check(game.has_split_delta and game.last_split_delta > 0.0 and game.ghost.best_samples == samples,
+	_check(game.has_split_delta and game.last_split_delta > 0.0 and game.ghost.best_samples == samples
+		and is_equal_approx(game.ghost.best_replay_time(), replay_best),
 		"Slower run shows a positive delta and preserves the fastest replay")
 	game._load_record()
 	_check(game.ghost.best_samples == samples, "The faster replay stays persistent after a loss")
+
+
+func _check_legacy_replay() -> void:
+	var config := ConfigFile.new()
+	config.load(game.record_path)
+	var original := config.encode_to_text()
+	var replay_time := game.ghost.best_replay_time()
+	config.set_value("high_pass", "best_seconds", replay_time)
+	config.erase_section_key("high_pass", "ghost_seconds")
+	config.save(game.record_path)
+	game._load_record()
+	_check(game.ghost.has_replay() and is_equal_approx(game.ghost.best_replay_time(), replay_time),
+		"Earlier 0.2 replays without a separate replay time still load")
+	config.parse(original)
+	config.save(game.record_path)
+	game._load_record()
 
 
 func _check_bad_replay() -> void:

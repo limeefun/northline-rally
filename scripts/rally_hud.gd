@@ -9,12 +9,16 @@ const SUBTLE := Color("#bfc9be")
 const GOLD := Color("#f7d451")
 const HAIRLINE := Color(0.92, 0.95, 0.88, 0.22)
 const PANEL := Color(0.05, 0.08, 0.07, 0.88)
+const GHOST_CYAN := Color("#a3dce1")
 const UI_HEIGHT := 720.0
+const SETTINGS_BUTTONS: Array[StringName] = [&"interface_en", &"interface_ru", &"codriver_en", &"codriver_ru", &"back"]
 
-enum Phase { MENU, COUNTDOWN, RACING, PAUSED, FINISHED }
+enum Phase { MENU, COUNTDOWN, RACING, PAUSED, FINISHED, SETTINGS }
 
 class DisplayState:
 	var phase := Phase.MENU
+	var interface_language := "en"
+	var codriver_language := "en"
 	var total_time := 0.0
 	var best_time := 0.0
 	var penalty := 0.0
@@ -31,6 +35,9 @@ class DisplayState:
 	var muted := false
 	var headlights := false
 	var has_ghost := false
+	var ghost_time := 0.0
+	var ghost_progress := 0.0
+	var show_ghost_progress := false
 	var has_split_delta := false
 	var split_delta := 0.0
 	var checkpoint := 0
@@ -38,6 +45,8 @@ class DisplayState:
 var _display: DisplayState
 var _phase := -1
 var _muted := false
+var _interface_language := "en"
+var _codriver_language := "en"
 var headlights := false
 var delta_selected := true
 var title_font: Font
@@ -84,6 +93,15 @@ func _ready() -> void:
 	_create_button(&"quit", false)
 	_create_button(&"restart", false)
 	_create_button(&"vehicle", false)
+	_create_button(&"settings", false)
+	for action: StringName in SETTINGS_BUTTONS:
+		_create_button(action, false)
+		var button := buttons[action]
+		button.focus_mode = Control.FOCUS_ALL
+		var focus := _button_style(Color.TRANSPARENT)
+		focus.border_color = PAPER
+		focus.set_border_width_all(2)
+		button.add_theme_stylebox_override("focus", focus)
 	resized.connect(_layout_buttons)
 
 
@@ -133,11 +151,14 @@ func set_route(points: PackedVector3Array, metres: float) -> void:
 
 func present(display: DisplayState) -> void:
 	# The caller reuses the snapshot, so keep the last values that affect the layout.
-	var layout_changed := _phase != display.phase or _muted != display.muted
+	var layout_changed := _phase != display.phase or _muted != display.muted \
+		or _interface_language != display.interface_language or _codriver_language != display.codriver_language
 	var headlights_changed := headlights != display.headlights
 	_display = display
 	_phase = display.phase
 	_muted = display.muted
+	_interface_language = display.interface_language
+	_codriver_language = display.codriver_language
 	headlights = display.headlights
 	if layout_changed:
 		_layout_buttons()
@@ -158,6 +179,7 @@ func _ui_scale() -> float:
 func _layout_buttons() -> void:
 	if buttons.is_empty():
 		return
+	var focused := _settings_focus_index()
 	for button: Button in buttons.values():
 		button.hide()
 	var ui_scale := _ui_scale()
@@ -172,17 +194,29 @@ func _layout_buttons() -> void:
 			var model_name := "LANCIA DELTA HF INTEGRALE EVO 2" if delta_selected else "NORTHLINE COUPÉ"
 			_position_button(&"vehicle", "V    %s    ›" % model_name,
 				Rect2(62.0, y - 46.0, 370.0, 36.0), 13)
-			_position_button(&"primary", "НАЧАТЬ ЗАЕЗД   ›", Rect2(62.0, y, 259.0, 55.0))
-			_position_button(&"quit", "ВЫХОД", Rect2(330.0, y, 102.0, 55.0))
+			_position_button(&"primary", _localized("START STAGE   ›", "НАЧАТЬ ЗАЕЗД   ›"), Rect2(62.0, y, 166.0, 55.0), 13)
+			_position_button(&"settings", _localized("F1  SETTINGS", "F1  НАСТРОЙКИ"), Rect2(236.0, y, 117.0, 55.0), 13)
+			_position_button(&"quit", _localized("EXIT", "ВЫХОД"), Rect2(361.0, y, 71.0, 55.0), 13)
+		Phase.SETTINGS:
+			var left := center.x - 212.0
+			var right := center.x + 6.0
+			_position_language_button(&"interface_en", "English", Rect2(left, center.y - 70.0, 206.0, 49.0), _interface_language == "en")
+			_position_language_button(&"interface_ru", "Русский", Rect2(right, center.y - 70.0, 206.0, 49.0), _interface_language == "ru")
+			_position_language_button(&"codriver_en", "English", Rect2(left, center.y + 37.0, 206.0, 49.0), _codriver_language == "en")
+			_position_language_button(&"codriver_ru", "Русский", Rect2(right, center.y + 37.0, 206.0, 49.0), _codriver_language == "ru")
+			_position_button(&"back", _localized("‹  BACK (ESC)", "‹  НАЗАД (ESC)"), Rect2(left, center.y + 123.0, 424.0, 48.0), 15)
+			if focused < 0:
+				focused = 0 if _interface_language == "en" else 1
+			buttons[SETTINGS_BUTTONS[focused]].grab_focus()
 		Phase.PAUSED:
-			_position_button(&"primary", "ПРОДОЛЖИТЬ", Rect2(center.x - 190.0, center.y + 53.0, 380.0, 53.0))
-			_position_button(&"restart", "ЗАНОВО", Rect2(center.x - 190.0, center.y + 116.0, 185.0, 45.0))
-			_position_button(&"menu", "В МЕНЮ", Rect2(center.x + 5.0, center.y + 116.0, 185.0, 45.0))
-			_position_button(&"mute", "ВКЛЮЧИТЬ ЗВУК" if _muted else "ОТКЛЮЧИТЬ ЗВУК",
+			_position_button(&"primary", _localized("RESUME", "ПРОДОЛЖИТЬ"), Rect2(center.x - 190.0, center.y + 53.0, 380.0, 53.0))
+			_position_button(&"restart", _localized("RESTART", "ЗАНОВО"), Rect2(center.x - 190.0, center.y + 116.0, 185.0, 45.0))
+			_position_button(&"menu", _localized("MAIN MENU", "В МЕНЮ"), Rect2(center.x + 5.0, center.y + 116.0, 185.0, 45.0))
+			_position_button(&"mute", _localized("UNMUTE", "ВКЛЮЧИТЬ ЗВУК") if _muted else _localized("MUTE", "ОТКЛЮЧИТЬ ЗВУК"),
 				Rect2(center.x - 190.0, center.y + 171.0, 380.0, 41.0))
 		Phase.FINISHED:
-			_position_button(&"primary", "ПОВТОРИТЬ ЗАЕЗД", Rect2(center.x - 194.0, center.y + 131.0, 246.0, 52.0))
-			_position_button(&"menu", "В МЕНЮ", Rect2(center.x + 62.0, center.y + 131.0, 132.0, 52.0))
+			_position_button(&"primary", _localized("RETRY STAGE", "ПОВТОРИТЬ ЗАЕЗД"), Rect2(center.x - 194.0, center.y + 131.0, 246.0, 52.0))
+			_position_button(&"menu", _localized("MAIN MENU", "В МЕНЮ"), Rect2(center.x + 62.0, center.y + 131.0, 132.0, 52.0))
 		Phase.COUNTDOWN, Phase.RACING:
 			_position_button(&"pause", "Ⅱ", Rect2(view.x - 79.0, 27.0, 47.0, 43.0), 22)
 
@@ -197,6 +231,65 @@ func _position_button(action: StringName, label: String, rect: Rect2, font_size 
 	button.show()
 
 
+func _position_language_button(action: StringName, label: String, rect: Rect2, selected: bool) -> void:
+	var button := buttons[action]
+	button.add_theme_color_override("font_color", INK if selected else PAPER)
+	button.add_theme_color_override("font_hover_color", INK if selected else PAPER)
+	button.add_theme_color_override("font_focus_color", INK if selected else PAPER)
+	button.add_theme_color_override("font_pressed_color", INK if selected else GOLD)
+	button.add_theme_stylebox_override("normal", _button_style(GOLD if selected else PANEL))
+	button.add_theme_stylebox_override("hover", _button_style(
+		Color("#fff09a") if selected else Color(0.15, 0.20, 0.17, 0.97)))
+	button.add_theme_stylebox_override("pressed", _button_style(
+		Color("#d4ad32") if selected else Color(0.08, 0.12, 0.10, 0.97)))
+	_position_button(action, label, rect, 17)
+
+
+func _settings_focus_index() -> int:
+	var owner := get_viewport().gui_get_focus_owner()
+	for index in SETTINGS_BUTTONS.size():
+		if buttons.get(SETTINGS_BUTTONS[index]) == owner:
+			return index
+	return -1
+
+
+func handle_settings_input(event: InputEvent) -> bool:
+	if not event is InputEventKey or not event.pressed:
+		return false
+	var key: Key = event.physical_keycode if event.physical_keycode != 0 else event.keycode
+	var focused := maxi(0, _settings_focus_index())
+	match key:
+		KEY_ESCAPE, KEY_F1:
+			if not event.echo:
+				command.emit(&"back")
+			return true
+		KEY_ENTER, KEY_KP_ENTER, KEY_SPACE:
+			if not event.echo:
+				buttons[SETTINGS_BUTTONS[focused]].pressed.emit()
+			return true
+		KEY_TAB:
+			focused = posmod(focused + (-1 if event.shift_pressed else 1), SETTINGS_BUTTONS.size())
+		KEY_LEFT:
+			if focused == 1 or focused == 3:
+				focused -= 1
+		KEY_RIGHT:
+			if focused == 0 or focused == 2:
+				focused += 1
+		KEY_UP:
+			if focused >= 2:
+				focused -= 2
+		KEY_DOWN:
+			focused = mini(4, focused + 2)
+		_:
+			return false
+	buttons[SETTINGS_BUTTONS[focused]].grab_focus()
+	return true
+
+
+func _localized(english: String, russian: String) -> String:
+	return russian if _interface_language == "ru" else english
+
+
 func _draw() -> void:
 	var ui_scale := _ui_scale()
 	if ui_scale <= 0.0 or _display == null:
@@ -205,6 +298,8 @@ func _draw() -> void:
 	var view := size / ui_scale
 	if _phase == Phase.MENU:
 		_draw_title(view)
+	elif _phase == Phase.SETTINGS:
+		_draw_settings(view)
 	else:
 		_draw_instruments(view)
 		match _phase:
@@ -214,66 +309,87 @@ func _draw() -> void:
 				_draw_results(view)
 
 
-func _draw_title(view: Vector2) -> void:
+func _draw_cover(view: Vector2) -> void:
 	var source := COVER.get_size()
 	var cover_scale := maxf(view.x / source.x, view.y / source.y)
 	var source_size := view / cover_scale
 	var crop := Rect2((source - source_size) * Vector2(0.62, 0.5), source_size)
 	draw_texture_rect_region(COVER, Rect2(Vector2.ZERO, view), crop)
 	draw_texture_rect(dimmer, Rect2(Vector2.ZERO, view), false)
+
+
+func _draw_settings(view: Vector2) -> void:
+	_draw_cover(view)
+	_panel(Rect2(Vector2.ZERO, view), Color(0.025, 0.035, 0.03, 0.62))
+	var center := view * 0.5
+	_panel(Rect2(center - Vector2(245, 206), Vector2(490, 412)), INK)
+	_panel(Rect2(center - Vector2(245, 206), Vector2(490, 3)), GOLD)
+	_center(center + Vector2(0, -147), _localized("Settings", "Настройки"), 42, PAPER, bold_font)
+	_text(center + Vector2(-212, -90), _localized("INTERFACE LANGUAGE", "ЯЗЫК ИНТЕРФЕЙСА"), 14, SUBTLE, bold_font)
+	_text(center + Vector2(-212, 17), _localized("CO-DRIVER LANGUAGE", "ЯЗЫК ШТУРМАНА"), 14, SUBTLE, bold_font)
+	var sound_label := _localized("M  ·  SOUND OFF", "M  ·  ЗВУК ВЫКЛ.") if _muted else _localized("M  ·  SOUND ON", "M  ·  ЗВУК ВКЛ.")
+	_center(center + Vector2(0, 193), sound_label, 12, SUBTLE, bold_font)
+
+
+func _draw_title(view: Vector2) -> void:
+	_draw_cover(view)
 	_panel(Rect2(0.0, view.y - 65.0, view.x, 65.0), Color(0.035, 0.047, 0.039, 0.93))
 	draw_line(Vector2(0, view.y - 65.0), Vector2(view.x, view.y - 65.0), HAIRLINE)
 
 	var top := (view.y - UI_HEIGHT) * 0.5
 	_panel(Rect2(62, top + 71, 30, 3), GOLD)
-	_text(Vector2(104, top + 77), "ГРАВИЙНОЕ РАЛЛИ", 14, GOLD, bold_font)
+	_text(Vector2(104, top + 77), _localized("GRAVEL RALLY", "ГРАВИЙНОЕ РАЛЛИ"), 14, GOLD, bold_font)
 	_text(Vector2(56, top + 192), "NORTHLINE", 126, PAPER, title_font)
 	_text(Vector2(56, top + 295), "RALLY", 126, GOLD, title_font)
 	draw_line(Vector2(62, top + 325), Vector2(411, top + 325), HAIRLINE)
-	_text(Vector2(62, top + 367), "Высокий перевал", 31, PAPER, bold_font)
-	_text(Vector2(63, top + 402), "ГРАВИЙ  /  %.2f КМ  /  ЗАЕЗД НА ВРЕМЯ" % (route_length / 1000.0),
+	_text(Vector2(62, top + 367), _localized("High Pass", "Высокий перевал"), 31, PAPER, bold_font)
+	_text(Vector2(63, top + 402), _localized("GRAVEL  /  %.2f KM  /  TIME TRIAL", "ГРАВИЙ  /  %.2f КМ  /  ЗАЕЗД НА ВРЕМЯ") % (route_length / 1000.0),
 		13, SUBTLE, bold_font)
-	var best_label := "ENTER  ·  СТАРТ"
+	var best_label := _localized("ENTER  ·  START", "ENTER  ·  СТАРТ")
 	if _display.best_time > 0.0:
-		best_label = "ЛУЧШЕЕ ВРЕМЯ   " + format_time(_display.best_time)
+		best_label = _localized("BEST TIME   ", "ЛУЧШЕЕ ВРЕМЯ   ") + format_time(_display.best_time)
 	_text(Vector2(63, top + 552), best_label, 13, PAPER, mono_font)
 	if delta_selected:
-		_text(Vector2(63, top + 576), "3D-МОДЕЛЬ  TARANTULA  ·  CC BY 4.0", 11, SUBTLE, bold_font)
+		_text(Vector2(63, top + 576), _localized("3D MODEL  TARANTULA  ·  CC BY 4.0", "3D-МОДЕЛЬ  TARANTULA  ·  CC BY 4.0"), 11, SUBTLE, bold_font)
 	if _display.has_ghost:
-		_text(Vector2(63, top + 600), "ПРИЗРАК РЕКОРДА", 12, Color("#a3dce1"), bold_font)
-	_text(Vector2(62, view.y - 26), "WASD / СТРЕЛКИ   УПРАВЛЕНИЕ", 13, PAPER, bold_font)
-	_text(Vector2(369, view.y - 26), "SPACE   РУЧНИК", 13, SUBTLE, bold_font)
-	_text(Vector2(558, view.y - 26), "C   КАМЕРА", 13, SUBTLE, bold_font)
-	_text(Vector2(694, view.y - 26), "BACKSPACE   ВОЗВРАТ", 13, SUBTLE, bold_font)
-	_text(Vector2(894, view.y - 26), "H   ФАРЫ", 13, SUBTLE, bold_font)
+		_text(Vector2(63, top + 600), _localized("GHOST   ", "ПРИЗРАК   ") + format_time(_display.ghost_time), 12, GHOST_CYAN, bold_font)
+	elif _display.best_time > 0.0:
+		_text(Vector2(63, top + 600), _localized("FINISH TO RECORD A GHOST", "ФИНИШИРУЙТЕ ДЛЯ ЗАПИСИ ПРИЗРАКА"), 12, GHOST_CYAN, bold_font)
+	_text(Vector2(62, view.y - 26), _localized("WASD / ARROWS   DRIVE", "WASD / СТРЕЛКИ   УПРАВЛЕНИЕ"), 12, PAPER, bold_font)
+	_text(Vector2(295, view.y - 26), _localized("SPACE   HANDBRAKE", "SPACE   РУЧНИК"), 12, SUBTLE, bold_font)
+	_text(Vector2(455, view.y - 26), _localized("C   CAMERA", "C   КАМЕРА"), 12, SUBTLE, bold_font)
+	_text(Vector2(580, view.y - 26), _localized("BACKSPACE   RECOVER", "BACKSPACE   ВОЗВРАТ"), 12, SUBTLE, bold_font)
+	_text(Vector2(775, view.y - 26), _localized("H   LIGHTS", "H   ФАРЫ"), 12, SUBTLE, bold_font)
+	_text(Vector2(865, view.y - 26), _localized("M   MUTED", "M   БЕЗ ЗВУКА") if _muted else _localized("M   SOUND", "M   ЗВУК"), 12, SUBTLE, bold_font)
 
 
 func _draw_instruments(view: Vector2) -> void:
 	var top := Vector2(32, 27)
 	_panel(Rect2(top, Vector2(216, 84)), PANEL)
 	_panel(Rect2(top, Vector2(3, 84)), GOLD)
-	_text(top + Vector2(15, 24), "ВЫСОКИЙ ПЕРЕВАЛ", 12, GOLD, bold_font)
+	_text(top + Vector2(15, 24), _localized("HIGH PASS", "ВЫСОКИЙ ПЕРЕВАЛ"), 12, GOLD, bold_font)
 	_text(top + Vector2(12, 58), format_time(_display.total_time), 28, PAPER, mono_font)
 	_panel(Rect2(top + Vector2(13, 71), Vector2(190, 3)), HAIRLINE)
 	var progress_width := 190.0 * clampf(_display.stage_progress, 0.0, 1.0)
 	_panel(Rect2(top + Vector2(13, 71), Vector2(progress_width, 3)), GOLD)
 	if _display.has_split_delta:
 		_panel(Rect2(top + Vector2(0, 92), Vector2(216, 58)), PANEL)
-		var split_label := "К РЕКОРДУ  %d/4" % _display.checkpoint if _display.checkpoint <= 4 else "К РЕКОРДУ  ·  ФИНИШ"
+		var split_label := _localized("TO GHOST  %d/4", "К ПРИЗРАКУ  %d/4") % _display.checkpoint \
+			if _display.checkpoint <= 4 else _localized("TO GHOST  ·  FINISH", "К ПРИЗРАКУ  ·  ФИНИШ")
 		_text(top + Vector2(15, 110), split_label, 12, SUBTLE, bold_font)
 		_text(top + Vector2(12, 138), format_delta(_display.split_delta), 20,
 			_delta_color(_display.split_delta), mono_font)
 	elif _display.has_ghost and (_phase == Phase.RACING or _phase == Phase.COUNTDOWN):
 		_panel(Rect2(top + Vector2(0, 92), Vector2(216, 26)), PANEL)
-		_text(top + Vector2(12, 110), "ПРИЗРАК РЕКОРДА", 12, Color("#a3dce1"), bold_font)
+		_text(top + Vector2(12, 110), _localized("GHOST", "ПРИЗРАК") + "   " + format_time(_display.ghost_time), 12, GHOST_CYAN, bold_font)
 	if headlights:
 		var lamp := Vector2(view.x - 170.0, 27.0)
 		_panel(Rect2(lamp, Vector2(82.0, 43.0)), PANEL)
-		_text(lamp + Vector2(11.0, 27.0), "H  ФАРЫ", 13, Color("#b9dba7"), bold_font)
+		_text(lamp + Vector2(11.0, 27.0), _localized("H  LIGHTS", "H  ФАРЫ"), 12, Color("#b9dba7"), bold_font)
 	var counting_down := _phase == Phase.COUNTDOWN
 	var racing := _phase == Phase.RACING
 	if counting_down or (_display.show_start_signal and racing):
-		var start_text := str(_display.countdown_number) if counting_down else "СТАРТ!"
+		var start_text := str(_display.countdown_number) if counting_down else _localized("GO!", "СТАРТ!")
 		_center(view * Vector2(0.5, 0.443), start_text,
 			101 if counting_down else 55, GOLD, title_font if counting_down else bold_font, true)
 	elif racing and _display.pace_note_level > 0:
@@ -304,10 +420,10 @@ func _draw_note(mid_x: float) -> void:
 	var end := points[2]
 	draw_polyline(PackedVector2Array([end + Vector2(-sign_x * 10, 0), end, end + Vector2(0, 10)]),
 		GOLD, 3.5, true)
-	var direction := "ЛЕВЫЙ" if left else "ПРАВЫЙ"
+	var direction := _localized("LEFT", "ЛЕВЫЙ") if left else _localized("RIGHT", "ПРАВЫЙ")
 	var rounded_distance := maxi(0, roundi(_display.pace_note_distance / 10.0)) * 10
 	_text(start + Vector2(65, 25), "%s %d" % [direction, _display.pace_note_level], 13, PAPER, bold_font)
-	_text(start + Vector2(65, 48), "%d М" % rounded_distance, 16, GOLD, mono_font)
+	_text(start + Vector2(65, 48), _localized("%d M", "%d М") % rounded_distance, 16, GOLD, mono_font)
 
 
 func _draw_map(position: Vector2) -> void:
@@ -325,6 +441,12 @@ func _draw_map(position: Vector2) -> void:
 	var point := route[cursor - 1].lerp(route[cursor], clampf(fraction, 0.0, 1.0))
 	draw_circle(origin + route[0], 2.8, SUBTLE, true, -1, true)
 	draw_circle(origin + route[-1], 2.8, PAPER, true, -1, true)
+	if _display.show_ghost_progress:
+		var ghost_distance := _display.ghost_progress * route_length
+		var ghost_cursor := clampi(route_distances.bsearch(ghost_distance), 1, route_distances.size() - 1)
+		var ghost_fraction := inverse_lerp(route_distances[ghost_cursor - 1], route_distances[ghost_cursor], ghost_distance)
+		var ghost_point := route[ghost_cursor - 1].lerp(route[ghost_cursor], clampf(ghost_fraction, 0.0, 1.0))
+		draw_circle(origin + ghost_point, 6.2, GHOST_CYAN, false, 1.7, true)
 	draw_circle(origin + point, 4.1, GOLD, true, -1, true)
 	_text(position + Vector2(9, 98), "%d%%" % clampi(roundi(progress * 100.0), 0, 100), 12, PAPER, mono_font)
 
@@ -334,11 +456,11 @@ func _draw_speed(position: Vector2) -> void:
 	var speed := _display.speed_kph
 	var speed_text := "%03d" % roundi(speed)
 	_text(position + Vector2(11, 60), speed_text, 49, PAPER, title_font)
-	_text(position + Vector2(12, 80), "КМ/Ч", 12, SUBTLE, bold_font)
+	_text(position + Vector2(12, 80), _localized("KM/H", "КМ/Ч"), 12, SUBTLE, bold_font)
 	var gear := _display.gear
 	var gear_text := "R" if gear < 0 else ("N" if gear == 0 else str(gear))
 	_center(position + Vector2(151, 63), gear_text, 36, GOLD, title_font)
-	_center(position + Vector2(151, 80), "ПЕР.", 11, SUBTLE, bold_font)
+	_center(position + Vector2(151, 80), _localized("GEAR", "ПЕР."), 11, SUBTLE, bold_font)
 	for i in 12:
 		var active := i < clampi(ceili(speed / 14.0), 0, 12)
 		_panel(Rect2(position + Vector2(12 + i * 14, 93), Vector2(11, 3)), GOLD if active else HAIRLINE)
@@ -349,9 +471,9 @@ func _draw_pause(view: Vector2) -> void:
 	var center := view * 0.5
 	_panel(Rect2(center - Vector2(219, 156), Vector2(438, 397)), INK)
 	_panel(Rect2(center - Vector2(219, 156), Vector2(438, 3)), GOLD)
-	_center(center + Vector2(0, -111), "ВЫСОКИЙ ПЕРЕВАЛ", 13, GOLD, bold_font)
-	_center(center + Vector2(0, -41), "Пауза", 53, PAPER, bold_font)
-	_center(center + Vector2(0, 9), "R  заново   ·   C  камера   ·   H  фары   ·   M  звук", 15, SUBTLE, normal_font)
+	_center(center + Vector2(0, -111), _localized("HIGH PASS", "ВЫСОКИЙ ПЕРЕВАЛ"), 13, GOLD, bold_font)
+	_center(center + Vector2(0, -41), _localized("Paused", "Пауза"), 53, PAPER, bold_font)
+	_center(center + Vector2(0, 9), _localized("R  restart   ·   C  camera   ·   H  lights   ·   M  sound", "R  заново   ·   C  камера   ·   H  фары   ·   M  звук"), 15, SUBTLE, normal_font)
 
 
 func _draw_results(view: Vector2) -> void:
@@ -359,19 +481,19 @@ func _draw_results(view: Vector2) -> void:
 	var center := view * 0.5
 	_panel(Rect2(center - Vector2(226, 175), Vector2(452, 386)), INK)
 	_panel(Rect2(center - Vector2(226, 175), Vector2(452, 3)), GOLD)
-	var heading := "НОВЫЙ РЕКОРД" if _display.new_record else "ВЫСОКИЙ ПЕРЕВАЛ"
+	var heading := _localized("NEW RECORD", "НОВЫЙ РЕКОРД") if _display.new_record else _localized("HIGH PASS", "ВЫСОКИЙ ПЕРЕВАЛ")
 	_center(center + Vector2(0, -130), heading, 14, GOLD, bold_font)
-	_center(center + Vector2(0, -68), "Финиш", 49, PAPER, bold_font)
+	_center(center + Vector2(0, -68), _localized("Finished", "Финиш"), 49, PAPER, bold_font)
 	_center(center + Vector2(0, 8), format_time(_display.total_time), 56, PAPER, mono_font)
-	_center(center + Vector2(0, 48), "ЛУЧШЕЕ   " + format_time(_display.best_time), 15, GOLD, mono_font)
+	_center(center + Vector2(0, 48), _localized("BEST   ", "ЛУЧШЕЕ   ") + format_time(_display.best_time), 15, GOLD, mono_font)
 	var penalty_y := 82.0
 	if _display.has_split_delta:
-		var comparison := "К ПРЕЖНЕМУ РЕКОРДУ" if _display.new_record else "К РЕКОРДУ"
+		var comparison := _localized("TO PREVIOUS GHOST", "К ПРЕЖНЕМУ ПРИЗРАКУ")
 		_center(center + Vector2(0, 78), comparison + "   " + format_delta(_display.split_delta), 14,
 			_delta_color(_display.split_delta), mono_font)
 		penalty_y = 101.0
 	if _display.penalty > 0.0:
-		_center(center + Vector2(0, penalty_y), "ШТРАФ   +%.0f С" % _display.penalty, 13, SUBTLE, bold_font)
+		_center(center + Vector2(0, penalty_y), _localized("PENALTY   +%.0f S", "ШТРАФ   +%.0f С") % _display.penalty, 13, SUBTLE, bold_font)
 
 
 func _panel(rect: Rect2, color: Color) -> void:

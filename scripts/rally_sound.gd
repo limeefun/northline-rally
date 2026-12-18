@@ -6,20 +6,32 @@ const SAMPLE_RATE := 22050
 const BEAT_HZ := 32.0
 const DRAIN_TIMEOUT_USEC := 130_000
 const LEFT_CUES := [
-	preload("res://assets/codriver/left_1.wav"), preload("res://assets/codriver/left_2.wav"),
-	preload("res://assets/codriver/left_3.wav"), preload("res://assets/codriver/left_4.wav"),
-	preload("res://assets/codriver/left_5.wav"), preload("res://assets/codriver/left_6.wav"),
+	preload("res://assets/codriver/en/left_1.ogg"), preload("res://assets/codriver/en/left_2.ogg"),
+	preload("res://assets/codriver/en/left_3.ogg"), preload("res://assets/codriver/en/left_4.ogg"),
+	preload("res://assets/codriver/en/left_5.ogg"), preload("res://assets/codriver/en/left_6.ogg"),
 ]
 const RIGHT_CUES := [
-	preload("res://assets/codriver/right_1.wav"), preload("res://assets/codriver/right_2.wav"),
-	preload("res://assets/codriver/right_3.wav"), preload("res://assets/codriver/right_4.wav"),
-	preload("res://assets/codriver/right_5.wav"), preload("res://assets/codriver/right_6.wav"),
+	preload("res://assets/codriver/en/right_1.ogg"), preload("res://assets/codriver/en/right_2.ogg"),
+	preload("res://assets/codriver/en/right_3.ogg"), preload("res://assets/codriver/en/right_4.ogg"),
+	preload("res://assets/codriver/en/right_5.ogg"), preload("res://assets/codriver/en/right_6.ogg"),
 ]
+const RU_LEFT_CUES := [
+	preload("res://assets/codriver/ru/left_1.ogg"), preload("res://assets/codriver/ru/left_2.ogg"),
+	preload("res://assets/codriver/ru/left_3.ogg"), preload("res://assets/codriver/ru/left_4.ogg"),
+	preload("res://assets/codriver/ru/left_5.ogg"), preload("res://assets/codriver/ru/left_6.ogg"),
+]
+const RU_RIGHT_CUES := [
+	preload("res://assets/codriver/ru/right_1.ogg"), preload("res://assets/codriver/ru/right_2.ogg"),
+	preload("res://assets/codriver/ru/right_3.ogg"), preload("res://assets/codriver/ru/right_4.ogg"),
+	preload("res://assets/codriver/ru/right_5.ogg"), preload("res://assets/codriver/ru/right_6.ogg"),
+]
+const MENU_MUSIC := preload("res://assets/music/super_wreck_roadway.ogg")
 
 var motor := AudioStreamPlayer.new()
 var gravel := AudioStreamPlayer.new()
 var signal_player := AudioStreamPlayer.new()
 var codriver_player := AudioStreamPlayer.new()
+var menu_player := AudioStreamPlayer.new()
 var ready_sound: AudioStreamWAV
 var go_sound: AudioStreamWAV
 var muted := false:
@@ -27,16 +39,26 @@ var muted := false:
 		muted = value
 		if muted:
 			stop_note()
+		_sync_menu_music()
+var codriver_language := "en":
+	set(value):
+		var language := "ru" if value == "ru" else "en"
+		if codriver_language != language:
+			stop_note()
+			codriver_language = language
+var _menu_active := false
 var _exit_started := false
 var _exit_drained := false
 
 
 func _ready() -> void:
-	for player in [motor, gravel, signal_player, codriver_player]:
+	for player in [motor, gravel, signal_player, codriver_player, menu_player]:
 		# Stop before Godot pauses the player during its exit-tree notification.
 		player.tree_exiting.connect(player.stop)
 		add_child(player)
-	codriver_player.volume_db = -3.0
+	codriver_player.volume_db = -1.0
+	menu_player.stream = MENU_MUSIC
+	menu_player.volume_db = -6.0
 	if DisplayServer.get_name() == "headless":
 		return
 	motor.stream = _make_motor()
@@ -46,6 +68,7 @@ func _ready() -> void:
 	signal_player.volume_db = -14.0
 	ready_sound = _make_signal(526.0, 0.105)
 	go_sound = _make_signal(788.0, 0.21)
+	_sync_menu_music()
 
 
 func update_car(delta: float, speed: float, gear: int, load_amount: float, on_gravel: bool,
@@ -62,9 +85,13 @@ func update_car(delta: float, speed: float, gear: int, load_amount: float, on_gr
 	var target_pitch := 0.81 + 1.22 * band + 0.19 * load_amount
 	motor.pitch_scale = lerpf(motor.pitch_scale, target_pitch, blend)
 	var target_motor := -28.0 + 10.0 * load_amount + 5.0 * speed_ratio
+	if codriver_player.playing:
+		target_motor -= 3.0
 	motor.volume_db = lerpf(motor.volume_db, target_motor if running and not muted else -80.0, blend)
 	gravel.pitch_scale = lerpf(gravel.pitch_scale, 0.68 + 0.77 * speed_ratio, blend)
 	var target_gravel := -44.0 + 21.0 * speed_ratio + (1.0 if on_gravel else 3.0)
+	if codriver_player.playing:
+		target_gravel -= 4.0
 	gravel.volume_db = lerpf(gravel.volume_db,
 		target_gravel if running and not muted and speed >= 5.0 else -80.0, blend)
 	if muted and signal_player.playing:
@@ -81,10 +108,29 @@ func count(start: bool) -> void:
 	signal_player.play()
 
 
+func set_menu_active(active: bool) -> void:
+	if active == _menu_active:
+		return
+	_menu_active = active
+	_sync_menu_music()
+
+
+func _sync_menu_music() -> void:
+	if not is_node_ready() or DisplayServer.get_name() == "headless":
+		return
+	if _menu_active and not muted and not _exit_started:
+		if not menu_player.playing:
+			menu_player.play()
+	else:
+		menu_player.stop()
+
+
 func speak_note(is_left: bool, level: int) -> bool:
 	if _exit_started or muted or codriver_player.playing or level < 1 or level > 6:
 		return false
 	var cues := LEFT_CUES if is_left else RIGHT_CUES
+	if codriver_language == "ru":
+		cues = RU_LEFT_CUES if is_left else RU_RIGHT_CUES
 	codriver_player.stream = cues[level - 1]
 	if DisplayServer.get_name() != "headless":
 		codriver_player.play()
@@ -110,6 +156,7 @@ func drain_before_exit() -> void:
 	motor.stop()
 	gravel.stop()
 	signal_player.stop()
+	menu_player.stop()
 	stop_note()
 	if DisplayServer.get_name() != "headless":
 		var tree := get_tree()

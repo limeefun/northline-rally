@@ -51,12 +51,19 @@ func _check_codriver() -> void:
 	_key(KEY_ENTER)
 	await _frames(185)
 	var note := game.pace_notes[0]
+	var slow_distance := game._voice_lookahead(0, 30.0 / 3.6)
+	var fast_distance := game._voice_lookahead(0, 100.0 / 3.6)
+	_check(slow_distance < 45.0 and fast_distance > 70.0 and fast_distance < 150.0,
+		"Voice lead distance grows with the car's speed")
 	game._place_car(note.distance - 155.0)
 	await _frames(2)
 	_check(game.spoken_notes[0] == 0, "No voice cue before the lookahead")
+	game._place_car(note.distance - 140.0)
+	await _frames(2)
+	_check(game.spoken_notes[0] == 0, "A slow approach does not trigger the old 150 m voice call")
 	_key(KEY_M)
 	await _frames(2)
-	game._place_car(note.distance - 140.0)
+	game._place_car(note.distance - 8.0)
 	await _frames(2)
 	_check(game.sound.muted and game.spoken_notes[0] == 0, "Mute suppresses an upcoming cue")
 	_key(KEY_M)
@@ -68,6 +75,9 @@ func _check_codriver() -> void:
 	await _frames(20)
 	_check(game.spoken_notes[0] == 1 and sound.codriver_player.stream == first_cue,
 		"Remaining in the call zone does not consume other notes")
+	game._place_car(game.pace_notes[1].distance - 8.0)
+	await _frames(2)
+	_check(game.spoken_notes[1] == 0, "A second nearby cue waits for the first recording and its pause")
 	_key(KEY_ESCAPE)
 	await _frames(3)
 	_check(game.phase == Rally.Phase.PAUSED and (not sound.codriver_player.playing or sound.codriver_player.stream_paused),
@@ -197,11 +207,19 @@ func _check_legacy_replay() -> void:
 	var original := config.encode_to_text()
 	var replay_time := game.ghost.best_replay_time()
 	config.set_value("high_pass", "best_seconds", replay_time)
+	var current: PackedFloat32Array = config.get_value("high_pass", "ghost_samples")
+	var legacy := PackedFloat32Array()
+	for index in range(0, current.size(), Ghost.STRIDE):
+		legacy.append_array(current.slice(index, index + Ghost.LEGACY_STRIDE))
+	config.set_value("high_pass", "ghost_version", Ghost.LEGACY_VERSION)
+	config.set_value("high_pass", "ghost_samples", legacy)
 	config.erase_section_key("high_pass", "ghost_seconds")
 	config.save(game.record_path)
 	game._load_record()
 	_check(game.ghost.has_replay() and is_equal_approx(game.ghost.best_replay_time(), replay_time),
 		"Earlier 0.2 replays without a separate replay time still load")
+	_check(game.ghost.best_samples.size() / Ghost.STRIDE == legacy.size() / Ghost.LEGACY_STRIDE,
+		"Legacy replays upgrade all visual samples without losing frames")
 	config.parse(original)
 	config.save(game.record_path)
 	game._load_record()

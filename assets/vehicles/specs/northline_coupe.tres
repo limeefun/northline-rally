@@ -1,0 +1,56 @@
+[gd_resource type="Resource" load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/vehicles/vehicle_spec.gd" id="1"]
+[ext_resource type="Script" path="res://scripts/rally_car_model.gd" id="2"]
+
+[resource]
+script = ExtResource("1")
+id = 1
+display_name = "NORTHLINE COUPÉ"
+model_script = ExtResource("2")
+model_credit = ""
+mass_kg = 1190.0
+wheelbase = 2.52
+track_front = 1.63
+track_rear = 1.63
+wheel_radius = 0.365
+body_length = 4.06
+body_width = 1.81
+center_of_mass_height = 0.50
+front_weight_fraction = 0.53
+inertia_kg_m2 = Vector3(1280, 1500, 420)
+front_spring_rate = 24000.0
+rear_spring_rate = 25500.0
+front_damping = 3200.0
+rear_damping = 3100.0
+bump_travel = 0.15
+droop_travel = 0.16
+anti_roll_rate = 15000.0
+wheel_inertia = 1.6
+max_steering_angle = 0.55
+steering_response = 9.0
+high_speed_steering_angle = 0.095
+front_cornering_stiffness = 9.0
+rear_cornering_stiffness = 8.3
+surface_grip = Vector4(0.84, 0.48, 0.40, 1.05)
+rolling_resistance = Vector4(0.033, 0.082, 0.12, 0.015)
+drag_area = 0.76
+front_torque_fraction = 0.0
+rear_torque_bias = 2.5
+drivetrain_efficiency = 0.87
+forward_ratios = PackedFloat32Array(3.72, 2.42, 1.72, 1.29, 1.03, 0.86)
+reverse_ratio = 3.3
+final_drive = 4.2
+idle_rpm = 900.0
+redline_rpm = 7100.0
+upshift_rpm = 6800.0
+downshift_rpm = 3250.0
+launch_rpm = 3200.0
+shift_duration = 0.16
+torque_curve = PackedVector2Array(900, 95, 1800, 150, 2800, 205, 4200, 240, 5500, 238, 6500, 215, 7100, 185)
+turbo_response = 12.0
+brake_torque = 4700.0
+front_brake_fraction = 0.61
+handbrake_torque = 3300.0
+abs_enabled = true
+reverse_speed_limit = 8.0

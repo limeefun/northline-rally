@@ -5,6 +5,7 @@ const Car := preload("res://scripts/rally_car.gd")
 const HUD := preload("res://scripts/rally_hud.gd")
 const Sound := preload("res://scripts/rally_sound.gd")
 const Ghost := preload("res://scripts/rally_ghost.gd")
+const Haptics := preload("res://scripts/rally_haptics.gd")
 const SKY_PANORAMA := preload("res://assets/high-pass-sky.hdr")
 const Phase := HUD.Phase
 
@@ -15,8 +16,35 @@ const COUNTDOWN_EPSILON := 0.0001
 const RECOVERY_PENALTY := 3.0
 const GATE_WINDOW := 7.0
 const PACE_NOTE_LOOKAHEAD := 150.0
+const PACE_VOICE_LEAD := 3.1
+const PACE_HAZARD_LEAD := 3.8
+const PACE_VOICE_MAX_LEAD := 4.8
+const PACE_VOICE_PAUSE := 0.45
+const PACE_VOICE_MIN_DISTANCE := 10.0
+const PACE_VOICE_DISTANCE_RESERVE := 3.0
+const STAGE_BUILD_BUDGET_USEC := 3500
 const RECORD_PATH := "user://high-pass.cfg"
 const SETTINGS_PATH := "user://settings.cfg"
+const BASE_RESOLUTIONS: Array[Vector2i] = [
+	Vector2i(800, 450), Vector2i(960, 540), Vector2i(1280, 720),
+	Vector2i(1366, 768), Vector2i(1600, 900), Vector2i(1920, 1080),
+	Vector2i(2560, 1440), Vector2i(3840, 2160),
+]
+const DRIVE_AXES := {
+	&"throttle": [JOY_AXIS_TRIGGER_RIGHT, 1.0],
+	&"brake": [JOY_AXIS_TRIGGER_LEFT, 1.0],
+	&"steer_left": [JOY_AXIS_LEFT_X, -1.0],
+	&"steer_right": [JOY_AXIS_LEFT_X, 1.0],
+}
+const JOY_BUTTONS := {
+	&"handbrake": JOY_BUTTON_X,
+	&"stage_pause": JOY_BUTTON_START,
+	&"stage_restart": JOY_BUTTON_BACK,
+	&"stage_recover": JOY_BUTTON_RIGHT_SHOULDER,
+	&"stage_camera": JOY_BUTTON_Y,
+	&"stage_mute": JOY_BUTTON_RIGHT_STICK,
+	&"stage_headlights": JOY_BUTTON_LEFT_SHOULDER,
+}
 const INPUT_KEYS := {
 	&"throttle": [KEY_W, KEY_UP],
 	&"brake": [KEY_S, KEY_DOWN],
@@ -49,13 +77,21 @@ class PaceNote:
 	var distance: float
 	var is_left: bool
 	var level: int
+	var kind: String
 
-	func _init(at_distance: float, left_turn: bool, turn_level: int) -> void:
+	func _init(at_distance: float, left_turn: bool, turn_level: int, note_kind := "turn") -> void:
 		distance = at_distance
 		is_left = left_turn
 		level = turn_level
+		kind = note_kind
 
 var stage: Stage
+var stage_index := 0
+var _requested_stage_index := 0
+var _stage_cache: Array[Stage] = []
+var _stage_ready := PackedByteArray()
+var _building_stage_index := -1
+var _stage_worker := Thread.new()
 var car: Car
 var hud: HUD
 var sound: Sound
@@ -72,6 +108,13 @@ var record_path := RECORD_PATH
 var settings_path := SETTINGS_PATH
 var interface_language := "en"
 var codriver_language := "en"
+var input_mode := "keyboard"
+var vibration_enabled := true
+var _haptics := Haptics.new()
+var _window_focused := false
+var screen_mode := "fullscreen"
+var screen_resolution := Vector2i.ZERO
+var screen_resolutions: Array[Vector2i] = []
 var finish_distance := 0.0
 var distance_along := 0.0
 var lateral_distance := 0.0
@@ -88,34 +131,37 @@ var frame_target := Vector3.ZERO
 var pace_notes: Array[PaceNote] = []
 var next_note := 0
 var spoken_notes := PackedByteArray()
+var _voice_ready_at := 0.0
 var has_split_delta := false
 var last_split_delta := 0.0
 var ghost_progress := 0.0
 var ghost_progress_visible := false
 var dust: GPUParticles3D
+var water_spray: Array[GPUParticles3D] = []
 var quit_requested := false
 var _hud_display := HUD.DisplayState.new()
 
 
 func _ready() -> void:
 	process_physics_priority = 10
-	_register_input()
 	# Alternate record paths are used by isolated sessions and tests.
 	if settings_path == SETTINGS_PATH and record_path != RECORD_PATH:
 		settings_path = record_path + ".settings.cfg"
+	_prepare_resolutions()
 	_load_settings()
+	_register_input()
+	_apply_display_settings()
 	if DisplayServer.get_name() != "headless":
 		get_window().min_size = Vector2i(800, 450)
 		get_tree().auto_accept_quit = false
 		get_window().close_requested.connect(_quit_game)
+	_window_focused = DisplayServer.get_name() == "headless" or get_window().has_focus()
+	get_window().focus_entered.connect(_on_focus_entered)
+	get_window().focus_exited.connect(_on_focus_exited)
+	Input.joy_connection_changed.connect(_haptics.handle_connection)
 	_build_lighting()
-	stage = Stage.new()
-	stage.name = "HighPass"
-	add_child(stage)
-	finish_distance = stage.length - FINISH_OFFSET
-	for fraction in [0.22, 0.45, 0.68, 0.86, 1.0]:
-		gates.append(finish_distance * float(fraction))
-	_build_notes()
+	_initialize_stages()
+	_build_stage()
 	car = Car.new()
 	car.name = "RallyCar"
 	add_child(car)
@@ -134,6 +180,7 @@ func _ready() -> void:
 	ghost = Ghost.new()
 	add_child(ghost)
 	_build_dust()
+	_build_water_spray()
 	_place_car(SPAWN_DISTANCE)
 	_load_record()
 	var canvas := CanvasLayer.new()
@@ -142,27 +189,146 @@ func _ready() -> void:
 	canvas.add_child(hud)
 	hud.command.connect(_command)
 	hud.set_route(stage.points, stage.length)
-	hud.set_vehicle(car.vehicle == Car.Vehicle.DELTA)
+	hud.set_vehicle(car.spec.display_name, car.spec.model_credit)
+	_update_hud()
+
+
+func _initialize_stages() -> void:
+	_stage_ready.resize(Stage.STAGE_IDS.size())
+	_requested_stage_index = stage_index
+	for index in Stage.STAGE_IDS.size():
+		var candidate := Stage.new()
+		candidate.stage_index = index
+		candidate.name = "HighPass" if index == 0 else Stage.STAGE_IDS[index]
+		if index != stage_index:
+			candidate.prepare_route()
+		_stage_cache.append(candidate)
+
+
+func _build_stage() -> void:
+	if is_instance_valid(stage):
+		remove_child(stage)
+	stage = _stage_cache[stage_index]
+	add_child(stage)
+	_stage_ready[stage_index] = 1
+	finish_distance = stage.length - FINISH_OFFSET
+	gates.clear()
+	for fraction in [0.22, 0.45, 0.68, 0.86, 1.0]:
+		gates.append(finish_distance * float(fraction))
+	pace_notes.clear()
+	_build_notes()
+
+
+func _select_stage(index: int) -> void:
+	if phase != Phase.MENU or _requested_stage_index == index:
+		return
+	_requested_stage_index = index
+	if _stage_ready[index] != 0 and stage_index != index:
+		_activate_stage(index)
+	else:
+		var candidate := _stage_cache[index]
+		hud.set_route(candidate.points, candidate.length)
+		_update_hud()
+
+
+func _activate_stage(index: int) -> void:
+	stage_index = index
+	sound.stop_note()
+	_build_stage()
+	_reset_run_state()
+	_place_car(SPAWN_DISTANCE)
+	_load_record()
+	ghost.begin_run(car)
+	hud.set_route(stage.points, stage.length)
+	_update_hud()
+
+
+func _update_stage_cache() -> void:
+	var in_menu := phase == Phase.MENU or phase == Phase.SETTINGS
+	if phase == Phase.MENU and _requested_stage_index != stage_index and _stage_ready[_requested_stage_index] != 0:
+		_activate_stage(_requested_stage_index)
+	if _building_stage_index >= 0:
+		if _stage_worker.is_alive():
+			return
+		if _stage_worker.is_started():
+			_stage_worker.wait_to_finish()
+		# Upload meshes and create scene nodes in small batches between menu frames.
+		if not in_menu or not _stage_cache[_building_stage_index].finish_build(STAGE_BUILD_BUDGET_USEC):
+			return
+		_stage_ready[_building_stage_index] = 1
+		_building_stage_index = -1
+	if not in_menu:
+		return
+	var next := _requested_stage_index
+	if _stage_ready[next] != 0:
+		# Prewarm the neighboring choices first, then complete the remaining cache.
+		for offset in [1, -1, 2, -2]:
+			next = posmod(_requested_stage_index + offset, _stage_cache.size())
+			if _stage_ready[next] == 0:
+				break
+	if _stage_ready[next] != 0:
+		return
+	_building_stage_index = next
+	var candidate := _stage_cache[next]
+	var scenery := candidate.prepare_build()
+	var status := _stage_worker.start(candidate.build_geometry.bind(scenery))
+	if status != OK:
+		push_warning("Could not start stage preparation: " + error_string(status))
+		candidate.build_geometry(scenery)
+
+
+func _exit_tree() -> void:
+	_haptics.stop()
+	if Input.joy_connection_changed.is_connected(_haptics.handle_connection):
+		Input.joy_connection_changed.disconnect(_haptics.handle_connection)
+	if _stage_worker.is_started():
+		_stage_worker.wait_to_finish()
+	for candidate in _stage_cache:
+		if is_instance_valid(candidate) and candidate.get_parent() == null:
+			candidate.free()
+	_stage_cache.clear()
 
 
 func _register_input() -> void:
 	for action: StringName in INPUT_KEYS:
-		if InputMap.has_action(action):
-			continue
-		InputMap.add_action(action)
-		for key: int in INPUT_KEYS[action]:
-			var event := InputEventKey.new()
-			event.physical_keycode = key
-			InputMap.action_add_event(action, event)
+		if not InputMap.has_action(action):
+			InputMap.add_action(action)
+		Input.action_release(action)
+		InputMap.action_erase_events(action)
+		var driving_action := DRIVE_AXES.has(action) or action == &"handbrake"
+		if not driving_action or input_mode == "keyboard":
+			for key: int in INPUT_KEYS[action]:
+				var key_event := InputEventKey.new()
+				key_event.physical_keycode = key
+				InputMap.action_add_event(action, key_event)
+		if not driving_action or input_mode == "gamepad":
+			if DRIVE_AXES.has(action):
+				var axis_event := InputEventJoypadMotion.new()
+				axis_event.device = -1
+				axis_event.axis = DRIVE_AXES[action][0]
+				axis_event.axis_value = DRIVE_AXES[action][1]
+				InputMap.action_set_deadzone(action, 0.18 if action in [&"steer_left", &"steer_right"] else 0.06)
+				InputMap.action_add_event(action, axis_event)
+			elif JOY_BUTTONS.has(action):
+				var button_event := InputEventJoypadButton.new()
+				button_event.device = -1
+				button_event.button_index = JOY_BUTTONS[action]
+				InputMap.action_add_event(action, button_event)
 
 
 func _input(event: InputEvent) -> void:
+	_haptics.handle_input(event)
 	if phase == Phase.SETTINGS:
 		if event.is_action_pressed(&"stage_mute"):
 			_command(&"mute")
 			get_viewport().set_input_as_handled()
 		elif hud.handle_settings_input(event):
 			get_viewport().set_input_as_handled()
+		return
+	if phase in [Phase.MENU, Phase.PAUSED, Phase.FINISHED] and hud.handle_menu_input(event):
+		get_viewport().set_input_as_handled()
+		return
+	if input_mode != "gamepad" and phase in [Phase.RACING, Phase.COUNTDOWN] and event is InputEventJoypadButton:
 		return
 	for action: StringName in INPUT_COMMANDS:
 		if not event.is_action_pressed(action):
@@ -186,9 +352,31 @@ func _command(command: StringName) -> void:
 		&"interface_en", &"interface_ru", &"codriver_en", &"codriver_ru":
 			if phase == Phase.SETTINGS:
 				_change_language(command)
+		&"stage_prev", &"stage_next":
+			var step := 1 if command == &"stage_next" else -1
+			_select_stage(posmod(_requested_stage_index + step, Stage.STAGE_IDS.size()))
+		&"screen_fullscreen", &"screen_windowed", &"resolution_prev", &"resolution_next":
+			if phase == Phase.SETTINGS:
+				_change_display_settings(command)
+		&"input_keyboard", &"input_gamepad":
+			if phase == Phase.SETTINGS:
+				input_mode = "gamepad" if command == &"input_gamepad" else "keyboard"
+				_haptics.stop()
+				_register_input()
+				_update_hud()
+				_save_settings()
+		&"vibration":
+			if phase == Phase.SETTINGS and input_mode == "gamepad":
+				vibration_enabled = not vibration_enabled
+				_haptics.stop()
+				_update_hud()
+				_save_settings()
 		&"primary":
 			match phase:
-				Phase.MENU, Phase.FINISHED:
+				Phase.MENU:
+					if _requested_stage_index == stage_index:
+						_start()
+				Phase.FINISHED:
 					_start()
 				Phase.PAUSED:
 					_resume()
@@ -216,10 +404,10 @@ func _command(command: StringName) -> void:
 			car.headlights_on = not car.headlights_on
 		&"vehicle":
 			if phase == Phase.MENU:
-				var next := Car.Vehicle.NORTHLINE if car.vehicle == Car.Vehicle.DELTA else Car.Vehicle.DELTA
+				var next := Car.Catalog.next_vehicle(car.vehicle)
 				car.select_vehicle(next)
 				_place_car(SPAWN_DISTANCE)
-				hud.set_vehicle(car.vehicle == Car.Vehicle.DELTA)
+				hud.set_vehicle(car.spec.display_name, car.spec.model_credit)
 		&"quit":
 			_quit_game()
 
@@ -232,6 +420,7 @@ func _quit_game(exit_status := 0) -> void:
 	set_process(false)
 	set_physics_process(false)
 	car.drive_enabled = false
+	_haptics.stop()
 	await sound.drain_before_exit()
 	get_tree().quit(exit_status)
 
@@ -239,6 +428,19 @@ func _quit_game(exit_status := 0) -> void:
 func _start() -> void:
 	phase = Phase.COUNTDOWN
 	sound.set_menu_active(false)
+	_reset_run_state()
+	car.process_mode = Node.PROCESS_MODE_INHERIT
+	car.drive_enabled = false
+	dust.speed_scale = 1.0
+	for spray in water_spray:
+		spray.speed_scale = 1.0
+	_place_car(SPAWN_DISTANCE)
+	ghost.begin_run(car)
+	sound.stop_note()
+	sound.count(false)
+
+
+func _reset_run_state() -> void:
 	countdown = COUNTDOWN_SECONDS
 	elapsed = 0.0
 	penalty = 0.0
@@ -249,28 +451,26 @@ func _start() -> void:
 	off_route_seconds = 0.0
 	next_gate = 0
 	next_note = 0
+	_voice_ready_at = 0.0
 	spoken_notes.resize(pace_notes.size())
 	spoken_notes.fill(0)
 	has_split_delta = false
 	last_split_delta = 0.0
+	ghost_progress = 0.0
 	ghost_progress_visible = false
 	alert = ""
 	alert_seconds = 0.0
 	go_seconds = 0.0
-	car.process_mode = Node.PROCESS_MODE_INHERIT
-	car.drive_enabled = false
-	dust.speed_scale = 1.0
-	_place_car(SPAWN_DISTANCE)
-	ghost.begin_run(car)
-	sound.stop_note()
-	sound.count(false)
 
 
 func _pause() -> void:
 	resume_phase = phase
 	phase = Phase.PAUSED
+	_haptics.stop()
 	car.process_mode = Node.PROCESS_MODE_DISABLED
 	dust.speed_scale = 0.0
+	for spray in water_spray:
+		spray.speed_scale = 0.0
 	sound.pause_note(true)
 
 
@@ -279,6 +479,8 @@ func _resume() -> void:
 	car.reset_physics_interpolation()
 	car.process_mode = Node.PROCESS_MODE_INHERIT
 	dust.speed_scale = 1.0
+	for spray in water_spray:
+		spray.speed_scale = 1.0
 	sound.pause_note(false)
 
 
@@ -288,6 +490,8 @@ func _go_to_menu() -> void:
 	car.process_mode = Node.PROCESS_MODE_INHERIT
 	car.drive_enabled = false
 	dust.speed_scale = 1.0
+	for spray in water_spray:
+		spray.speed_scale = 1.0
 	ghost.hide()
 	ghost_progress_visible = false
 	sound.stop_note()
@@ -295,17 +499,26 @@ func _go_to_menu() -> void:
 
 
 func _place_car(distance: float) -> void:
+	_haptics.stop()
 	var forward := stage.tangent_at(distance)
 	car.on_gravel = true
+	car.surface_query = stage.surface_at
 	car.reset_at(stage.sample_at(distance), forward)
+	if stage_index != 0:
+		distance_along = distance
+	car.in_water = stage.is_wet_at(car.global_position)
 	frame_forward = Vector3(forward.x, 0.0, forward.z).normalized()
 	_update_camera(1.0, true)
 	dust.emitting = false
+	for spray in water_spray:
+		spray.restart()
+		spray.emitting = false
 
 
 func _recover() -> void:
 	ghost.capture(car, elapsed + penalty)
 	penalty += RECOVERY_PENALTY
+	recovery_distance = stage.safe_recovery_distance(recovery_distance)
 	_place_car(recovery_distance)
 	ghost.capture(car, elapsed + penalty, true)
 	ghost.advance(elapsed + penalty, true)
@@ -313,10 +526,11 @@ func _recover() -> void:
 	lateral_distance = 0.0
 	off_route_seconds = 0.0
 	next_note = 0
+	_voice_ready_at = elapsed
 	sound.stop_note()
 	# Approaching a bend again from outside its call zone warrants another cue.
 	for index in pace_notes.size():
-		if pace_notes[index].distance - distance_along > PACE_NOTE_LOOKAHEAD:
+		if pace_notes[index].distance - distance_along > PACE_VOICE_MIN_DISTANCE:
 			spoken_notes[index] = 0
 	_notify(_localized("RECOVERED TO ROAD  +3 S", "ВОЗВРАТ НА ТРАССУ  +3 С"), 2.5)
 
@@ -337,6 +551,27 @@ func _physics_process(delta: float) -> void:
 				if ghost_progress_visible:
 					ghost_progress = stage.project(ghost.replay_position()).x / finish_distance
 				_update_codriver()
+	if _haptics_allowed():
+		match phase:
+			Phase.RACING:
+				_haptics.update(delta, car)
+			Phase.FINISHED:
+				_haptics.update(delta)
+	else:
+		_haptics.stop()
+
+
+func _haptics_allowed() -> bool:
+	return vibration_enabled and input_mode == "gamepad" and _window_focused
+
+
+func _on_focus_entered() -> void:
+	_window_focused = true
+
+
+func _on_focus_exited() -> void:
+	_window_focused = false
+	_haptics.stop()
 
 
 func _tick_countdown(delta: float) -> void:
@@ -349,15 +584,26 @@ func _tick_countdown(delta: float) -> void:
 		ghost.advance(0.0, true)
 		go_seconds = 0.85
 		sound.count(true)
+		if _haptics_allowed():
+			_haptics.play_cue(Haptics.Cue.GO)
 	elif ceili(countdown - COUNTDOWN_EPSILON) < previous_count:
 		sound.count(false)
 
 
 func _update_stage(delta: float) -> void:
 	var projection := stage.project(car.global_position)
+	# Adjacent mountain terraces may be close in world space but hundreds of
+	# metres apart along the timed route. Crossing to one cannot advance a run.
+	if stage_index != 0 and absf(projection.x - distance_along) > 35.0:
+		lateral_distance = 39.0
+		car.on_gravel = false
+		car.in_water = false
+		off_route_seconds += delta
+		if off_route_seconds > 2.0:
+			_recover()
+		return
 	distance_along = projection.x
 	lateral_distance = projection.y
-	car.on_gravel = lateral_distance <= stage.road_half_width
 	if lateral_distance > 38.0 or car.global_position.y < -65.0:
 		off_route_seconds += delta
 		if off_route_seconds > 2.0:
@@ -382,6 +628,8 @@ func _update_stage(delta: float) -> void:
 	if next_gate == gates.size():
 		_finish()
 	else:
+		if _haptics_allowed():
+			_haptics.play_cue(Haptics.Cue.CHECKPOINT)
 		var split := "%d/%d" % [next_gate, gates.size() - 1]
 		_notify(_localized("CHECKPOINT  %s   %s", "ОТСЕЧКА  %s   %s")
 			% [split, HUD.format_time(elapsed + penalty)], 1.9)
@@ -390,10 +638,13 @@ func _update_stage(delta: float) -> void:
 func _finish() -> void:
 	phase = Phase.FINISHED
 	car.drive_enabled = false
+	_haptics.stop()
 	ghost.hide()
 	sound.stop_note()
 	var result := elapsed + penalty
 	new_record = best_time <= 0.0 or result < best_time
+	if _haptics_allowed():
+		_haptics.play_cue(Haptics.Cue.PERSONAL_BEST if new_record else Haptics.Cue.FINISH)
 	var new_replay := not ghost.has_replay() or result + 0.0005 < ghost.best_replay_time()
 	if new_record:
 		best_time = result
@@ -401,8 +652,10 @@ func _finish() -> void:
 		ghost.set_best(result)
 	if new_record or new_replay:
 		var record := ConfigFile.new()
-		record.set_value("high_pass", "best_seconds", best_time)
-		ghost.write_replay(record)
+		record.load(record_path)
+		var section: String = Stage.RECORD_SECTIONS[stage_index]
+		record.set_value(section, "best_seconds", best_time)
+		ghost.write_replay(record, section)
 		var temporary_path := "%s.%d.tmp" % [record_path, OS.get_process_id()]
 		var status := record.save(temporary_path)
 		if status == OK:
@@ -410,19 +663,73 @@ func _finish() -> void:
 		if status != OK:
 			if FileAccess.file_exists(temporary_path):
 				DirAccess.remove_absolute(temporary_path)
-			push_warning("Could not save the High Pass record: " + error_string(status))
+			push_warning("Could not save the stage record: " + error_string(status))
 	sound.count(true)
 
 
 func _load_record() -> void:
 	var record := ConfigFile.new()
+	var section: String = Stage.RECORD_SECTIONS[stage_index]
+	best_time = 0.0
 	if record.load(record_path) == OK:
-		var seconds: Variant = record.get_value("high_pass", "best_seconds", 0.0)
+		var seconds: Variant = record.get_value(section, "best_seconds", 0.0)
 		if (seconds is float or seconds is int) and is_finite(float(seconds)):
 			best_time = maxf(0.0, float(seconds))
-		ghost.load_replay(record, best_time, gates.size())
-		if ghost.has_replay() and (best_time <= 0.0 or ghost.best_replay_time() < best_time):
-			best_time = ghost.best_replay_time()
+	ghost.load_replay(record, best_time, gates.size(), section)
+	if ghost.has_replay() and (best_time <= 0.0 or ghost.best_replay_time() < best_time):
+		best_time = ghost.best_replay_time()
+
+
+func _prepare_resolutions() -> void:
+	var native_size := Vector2i(1280, 720)
+	if DisplayServer.get_name() != "headless":
+		var detected := DisplayServer.screen_get_size(get_window().current_screen)
+		if detected.x > 0 and detected.y > 0:
+			native_size = detected
+	screen_resolutions.clear()
+	for resolution in BASE_RESOLUTIONS:
+		if resolution.x <= native_size.x and resolution.y <= native_size.y:
+			screen_resolutions.append(resolution)
+	if native_size not in screen_resolutions:
+		screen_resolutions.append(native_size)
+	screen_resolution = native_size
+
+
+func _apply_display_settings() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var window := get_window()
+	var window_mode := Window.MODE_FULLSCREEN if screen_mode == "fullscreen" else Window.MODE_WINDOWED
+	window.content_scale_mode = Window.CONTENT_SCALE_MODE_VIEWPORT
+	window.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP
+	window.content_scale_size = screen_resolution
+	window.mode = window_mode
+	if window_mode == Window.MODE_WINDOWED:
+		_resize_windowed.call_deferred()
+
+
+func _resize_windowed() -> void:
+	if screen_mode != "windowed" or not is_inside_tree():
+		return
+	var window := get_window()
+	window.size = screen_resolution
+	var rect := DisplayServer.screen_get_usable_rect(window.current_screen)
+	window.position = rect.position + (rect.size - window.size) / 2
+
+
+func _change_display_settings(command: StringName) -> void:
+	match command:
+		&"screen_fullscreen":
+			screen_mode = "fullscreen"
+		&"screen_windowed":
+			screen_mode = "windowed"
+		&"resolution_prev", &"resolution_next":
+			var step := 1 if command == &"resolution_next" else -1
+			var index := screen_resolutions.find(screen_resolution)
+			screen_resolution = screen_resolutions[posmod(index + step, screen_resolutions.size())]
+	_apply_display_settings()
+	_update_hud()
+	_save_settings()
 
 
 func _load_settings() -> void:
@@ -431,10 +738,22 @@ func _load_settings() -> void:
 		return
 	var interface_value: Variant = config.get_value("language", "interface", "en")
 	var codriver_value: Variant = config.get_value("language", "codriver", "en")
+	var input_value: Variant = config.get_value("controls", "input", "keyboard")
+	var vibration_value: Variant = config.get_value("controls", "vibration", true)
+	var mode_value: Variant = config.get_value("display", "mode", "fullscreen")
+	var resolution_value: Variant = config.get_value("display", "resolution", screen_resolution)
 	if interface_value is String and interface_value in ["en", "ru"]:
 		interface_language = interface_value
 	if codriver_value is String and codriver_value in ["en", "ru"]:
 		codriver_language = codriver_value
+	if input_value is String and input_value in ["keyboard", "gamepad"]:
+		input_mode = input_value
+	if vibration_value is bool:
+		vibration_enabled = vibration_value
+	if mode_value is String and mode_value in ["fullscreen", "windowed"]:
+		screen_mode = mode_value
+	if resolution_value is Vector2i and resolution_value in screen_resolutions:
+		screen_resolution = resolution_value
 
 
 func _change_language(command: StringName) -> void:
@@ -457,6 +776,10 @@ func _save_settings() -> void:
 	var config := ConfigFile.new()
 	config.set_value("language", "interface", interface_language)
 	config.set_value("language", "codriver", codriver_language)
+	config.set_value("controls", "input", input_mode)
+	config.set_value("controls", "vibration", vibration_enabled)
+	config.set_value("display", "mode", screen_mode)
+	config.set_value("display", "resolution", screen_resolution)
 	var temporary_path := "%s.%d.tmp" % [settings_path, OS.get_process_id()]
 	var status := config.save(temporary_path)
 	if status == OK:
@@ -464,7 +787,7 @@ func _save_settings() -> void:
 	if status != OK:
 		if FileAccess.file_exists(temporary_path):
 			DirAccess.remove_absolute(temporary_path)
-		push_warning("Could not save language settings: " + error_string(status))
+		push_warning("Could not save settings: " + error_string(status))
 
 
 func _localized(english: String, russian: String) -> String:
@@ -480,8 +803,8 @@ func _build_notes() -> void:
 	var peak_distance := 0.0
 	var peak_turn := 0.0
 	for cursor in range(36, floori(finish_distance) - 25, 8):
-		var before := stage.tangent_at(cursor - 20.0)
-		var after := stage.tangent_at(cursor + 20.0)
+		var before := stage.tangent_at(cursor - 20.0).slide(Vector3.UP)
+		var after := stage.tangent_at(cursor + 20.0).slide(Vector3.UP)
 		var turn := rad_to_deg(before.signed_angle_to(after, Vector3.UP))
 		if peak_turn != 0.0 and (absf(turn) < 15.0 or signf(turn) != signf(peak_turn)):
 			_append_note(peak_distance, peak_turn)
@@ -491,6 +814,11 @@ func _build_notes() -> void:
 			peak_turn = turn
 	if peak_turn != 0.0:
 		_append_note(peak_distance, peak_turn)
+	for feature in stage.features:
+		var distance: float = feature["distance"]
+		if distance > SPAWN_DISTANCE and distance < finish_distance:
+			pace_notes.append(PaceNote.new(distance, false, 0, feature["kind"]))
+	pace_notes.sort_custom(func(a: PaceNote, b: PaceNote) -> bool: return a.distance < b.distance)
 
 
 func _append_note(distance: float, turn: float) -> void:
@@ -507,26 +835,77 @@ func _current_pace_note() -> PaceNote:
 	return note if note.distance - distance_along <= PACE_NOTE_LOOKAHEAD else null
 
 
+func _voice_distance(speed: float, seconds: float) -> float:
+	return clampf(speed * seconds + PACE_VOICE_DISTANCE_RESERVE, PACE_VOICE_MIN_DISTANCE, PACE_NOTE_LOOKAHEAD)
+
+
+func _normal_voice_distance(note: PaceNote, speed: float) -> float:
+	var needs_braking := note.kind not in ["turn", "uphill", "downhill"] or (note.kind == "turn" and note.level <= 3)
+	return _voice_distance(speed, PACE_HAZARD_LEAD if needs_braking else PACE_VOICE_LEAD)
+
+
+func _voice_lookahead(index: int, speed: float) -> float:
+	var note := pace_notes[index]
+	var lookahead := _normal_voice_distance(note, speed)
+	var speech_time := 0.0
+	# Give a cluster of close notes enough time for each recording and a pause.
+	for following_index in range(index + 1, pace_notes.size()):
+		var following := pace_notes[following_index]
+		var separation := following.distance - note.distance
+		if separation > PACE_NOTE_LOOKAHEAD:
+			break
+		var previous := pace_notes[following_index - 1]
+		speech_time += sound.cue_duration(previous.kind, previous.is_left, previous.level) + PACE_VOICE_PAUSE
+		lookahead = maxf(lookahead, _normal_voice_distance(following, speed) + speed * speech_time - separation)
+	return minf(lookahead, _voice_distance(speed, PACE_VOICE_MAX_LEAD))
+
+
 func _update_codriver() -> void:
-	var note := _current_pace_note()
-	if note == null or note.distance < distance_along or spoken_notes[next_note] != 0:
+	if elapsed < _voice_ready_at or sound.muted or sound.codriver_player.playing:
 		return
-	if sound.speak_note(note.is_left, note.level):
-		spoken_notes[next_note] = 1
+	var note := _current_pace_note()
+	if note == null:
+		return
+	var speed := car.speed_kph / 3.6
+	# The next unspoken note is announced at a speed-dependent distance.
+	for index in range(next_note, pace_notes.size()):
+		note = pace_notes[index]
+		var remaining := note.distance - distance_along
+		if remaining > _voice_distance(speed, PACE_VOICE_MAX_LEAD):
+			break
+		if remaining < 0.0 or spoken_notes[index] != 0:
+			continue
+		if remaining > _voice_lookahead(index, speed):
+			break
+		var spoke := sound.speak_note(note.is_left, note.level) if note.kind == "turn" else sound.speak_hazard(note.kind)
+		if spoke:
+			spoken_notes[index] = 1
+			_voice_ready_at = elapsed + sound.codriver_player.stream.get_length() + PACE_VOICE_PAUSE
+		break
 
 
 func _process(delta: float) -> void:
+	_update_stage_cache()
 	if phase != Phase.MENU and phase != Phase.SETTINGS and phase != Phase.PAUSED:
 		_update_camera(delta)
 	var driving := phase == Phase.RACING or phase == Phase.FINISHED
-	dust.emitting = driving and car.speed_kph > 20.0
+	dust.emitting = driving and car.speed_kph > 20.0 and not car.in_water
 	var car_pose := car.get_global_transform_interpolated()
 	ghost.update_opacity(car_pose.origin, camera.global_position)
-	dust.global_position = car_pose * Vector3(0.0, 0.27, 1.65)
-	stage.update_car_contact(car_pose)
+	dust.global_position = car_pose * Vector3(0.0, 0.27, car.spec.body_length * 0.42)
+	var wet_speed := car.speed_kph / 3.6 if driving and car.in_water else 0.0
+	for i in water_spray.size():
+		var wheel_position := car.spec.wheel_position(i)
+		wheel_position.y = 0.08
+		var tire := car_pose * wheel_position
+		var spray := water_spray[i]
+		spray.global_transform = Transform3D(car_pose.basis, tire)
+		spray.emitting = wet_speed > 2.0 and stage.is_wet_at(tire)
+		spray.amount_ratio = clampf(wet_speed / 14.0, 0.3, 1.0)
+	stage.update_car_contact(car_pose, wet_speed)
 	var load_amount := Input.get_action_strength(&"throttle") if phase == Phase.RACING else 0.0
 	sound.update_car(delta, car.speed_kph, car.gear, load_amount, car.on_gravel,
-			phase != Phase.PAUSED and phase != Phase.MENU and phase != Phase.SETTINGS)
+			phase != Phase.PAUSED and phase != Phase.MENU and phase != Phase.SETTINGS, car.normalized_engine_rpm())
 	_update_hud()
 
 
@@ -534,6 +913,15 @@ func _update_hud() -> void:
 	_hud_display.phase = phase
 	_hud_display.interface_language = interface_language
 	_hud_display.codriver_language = codriver_language
+	_hud_display.stage_index = _requested_stage_index if phase == Phase.MENU else stage_index
+	_hud_display.stage_names.assign(Stage.STAGE_NAMES_RU if interface_language == "ru" else Stage.STAGE_NAMES)
+	_hud_display.stage_length = _stage_cache[_hud_display.stage_index].length
+	_hud_display.stage_loading = phase == Phase.MENU and _requested_stage_index != stage_index
+	_hud_display.screen_mode = screen_mode
+	_hud_display.screen_resolution = screen_resolution
+	_hud_display.screen_resolutions = screen_resolutions
+	_hud_display.input_mode = input_mode
+	_hud_display.vibration_enabled = vibration_enabled
 	_hud_display.total_time = maxf(0.0, elapsed + penalty)
 	_hud_display.best_time = best_time
 	_hud_display.penalty = penalty
@@ -557,7 +945,9 @@ func _update_hud() -> void:
 	var note := _current_pace_note() if phase == Phase.RACING else null
 	if note == null:
 		_hud_display.pace_note_level = 0
+		_hud_display.pace_note_kind = ""
 	else:
+		_hud_display.pace_note_kind = note.kind
 		_hud_display.pace_note_level = note.level
 		_hud_display.pace_note_is_left = note.is_left
 		_hud_display.pace_note_distance = note.distance - distance_along
@@ -569,10 +959,11 @@ func _hud_notice() -> String:
 		return alert
 	if phase != Phase.RACING:
 		return ""
+	var recover_key := "RB" if input_mode == "gamepad" else "BACKSPACE"
 	if distance_along > gates[next_gate] + GATE_WINDOW:
-		return _localized("MISSED CHECKPOINT  ·  BACKSPACE", "ПРОПУЩЕНА ОТСЕЧКА  ·  BACKSPACE")
+		return _localized("MISSED CHECKPOINT  ·  ", "ПРОПУЩЕНА ОТСЕЧКА  ·  ") + recover_key
 	if lateral_distance > stage.road_half_width + 5.0:
-		return _localized("RETURN TO THE ROAD  ·  BACKSPACE", "ВЕРНИТЕСЬ НА ТРАССУ  ·  BACKSPACE")
+		return _localized("RETURN TO THE ROAD  ·  ", "ВЕРНИТЕСЬ НА ТРАССУ  ·  ") + recover_key
 	return ""
 
 
@@ -690,3 +1081,53 @@ func _build_dust() -> void:
 	quad.material = material
 	dust.draw_pass_1 = quad
 	add_child(dust)
+
+
+func _build_water_spray() -> void:
+	var fade := Gradient.new()
+	fade.offsets = PackedFloat32Array([0.0, 0.08, 0.55, 1.0])
+	fade.colors = PackedColorArray([Color(0.85, 0.90, 0.89, 0.0), Color(0.87, 0.93, 0.92, 0.73),
+		Color(0.73, 0.76, 0.70, 0.48), Color(0.60, 0.64, 0.58, 0.0)])
+	var fade_texture := GradientTexture1D.new()
+	fade_texture.gradient = fade
+	var softness := Gradient.new()
+	softness.colors = PackedColorArray([Color.WHITE, Color(1.0, 1.0, 1.0, 0.0)])
+	softness.offsets = PackedFloat32Array([0.31, 0.61])
+	var texture := GradientTexture2D.new()
+	texture.gradient = softness
+	texture.width = 32
+	texture.height = 32
+	texture.fill = GradientTexture2D.FILL_RADIAL
+	texture.fill_from = Vector2(0.5, 0.5)
+	texture.fill_to = Vector2(1.0, 0.5)
+	var material := StandardMaterial3D.new()
+	material.albedo_texture = texture
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	material.vertex_color_use_as_albedo = true
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.13, 0.24)
+	quad.material = material
+	for side in [-1.0, 1.0]:
+		var spray := GPUParticles3D.new()
+		spray.name = "WaterSprayLeft" if side < 0.0 else "WaterSprayRight"
+		spray.amount = 96
+		spray.lifetime = 0.50
+		spray.emitting = false
+		spray.visibility_aabb = AABB(Vector3(-7.0, -2.0, -7.0), Vector3(14.0, 7.0, 14.0))
+		var motion := ParticleProcessMaterial.new()
+		motion.direction = Vector3(side * 0.85, 0.9, 0.25).normalized()
+		motion.spread = 31.0
+		motion.gravity = Vector3(0.0, -14.0, 0.0)
+		motion.initial_velocity_min = 2.9
+		motion.initial_velocity_max = 8.0
+		motion.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX
+		motion.emission_box_extents = Vector3(0.1, 0.06, 0.24)
+		motion.scale_min = 0.26
+		motion.scale_max = 1.12
+		motion.color_ramp = fade_texture
+		spray.process_material = motion
+		spray.draw_pass_1 = quad
+		add_child(spray)
+		water_spray.append(spray)

@@ -1,5 +1,7 @@
 extends Node
 
+const Car := preload("res://scripts/rally_car.gd")
+
 signal playback_drained
 
 const SAMPLE_RATE := 22050
@@ -25,6 +27,26 @@ const RU_RIGHT_CUES := [
 	preload("res://assets/codriver/ru/right_3.ogg"), preload("res://assets/codriver/ru/right_4.ogg"),
 	preload("res://assets/codriver/ru/right_5.ogg"), preload("res://assets/codriver/ru/right_6.ogg"),
 ]
+const HAZARD_CUES := {
+	"jump": preload("res://assets/codriver/en/jump.ogg"),
+	"pit": preload("res://assets/codriver/en/pit.ogg"),
+	"water_pit": preload("res://assets/codriver/en/water_pit.ogg"),
+	"downhill": preload("res://assets/codriver/en/downhill.ogg"),
+	"uphill": preload("res://assets/codriver/en/uphill.ogg"),
+	"puddle": preload("res://assets/codriver/en/puddle.ogg"),
+	"keep_left": preload("res://assets/codriver/en/keep_left.ogg"),
+	"keep_right": preload("res://assets/codriver/en/keep_right.ogg"),
+}
+const RU_HAZARD_CUES := {
+	"jump": preload("res://assets/codriver/ru/jump.ogg"),
+	"pit": preload("res://assets/codriver/ru/pit.ogg"),
+	"water_pit": preload("res://assets/codriver/ru/water_pit.ogg"),
+	"downhill": preload("res://assets/codriver/ru/downhill.ogg"),
+	"uphill": preload("res://assets/codriver/ru/uphill.ogg"),
+	"puddle": preload("res://assets/codriver/ru/puddle.ogg"),
+	"keep_left": preload("res://assets/codriver/ru/keep_left.ogg"),
+	"keep_right": preload("res://assets/codriver/ru/keep_right.ogg"),
+}
 const MENU_MUSIC := preload("res://assets/music/super_wreck_roadway.ogg")
 
 var motor := AudioStreamPlayer.new()
@@ -72,15 +94,14 @@ func _ready() -> void:
 
 
 func update_car(delta: float, speed: float, gear: int, load_amount: float, on_gravel: bool,
-		running: bool) -> void:
+		running: bool, rpm_band := -1.0) -> void:
 	if _exit_started or motor.stream == null:
 		return
 	if running and not motor.playing and not muted:
 		motor.play()
 		gravel.play()
 	var speed_ratio := clampf(speed / 145.0, 0.0, 1.0)
-	var active_gear := maxi(1, gear)
-	var band := clampf((speed - 27.0 * (active_gear - 1)) / 43.0, 0.0, 1.0)
+	var band := rpm_band if rpm_band >= 0.0 else Car.engine_band(speed, gear)
 	var blend := 1.0 - exp(-8.5 * delta)
 	var target_pitch := 0.81 + 1.22 * band + 0.19 * load_amount
 	motor.pitch_scale = lerpf(motor.pitch_scale, target_pitch, blend)
@@ -126,12 +147,34 @@ func _sync_menu_music() -> void:
 
 
 func speak_note(is_left: bool, level: int) -> bool:
-	if _exit_started or muted or codriver_player.playing or level < 1 or level > 6:
-		return false
+	return _speak(_cue("turn", is_left, level))
+
+
+func speak_hazard(kind: String) -> bool:
+	return _speak(_cue(kind, false, 0))
+
+
+func cue_duration(kind: String, is_left: bool, level: int) -> float:
+	var clip := _cue(kind, is_left, level)
+	return clip.get_length() if clip != null else 0.0
+
+
+func _cue(kind: String, is_left: bool, level: int) -> AudioStream:
+	if kind != "turn":
+		var hazards := RU_HAZARD_CUES if codriver_language == "ru" else HAZARD_CUES
+		return hazards.get(kind)
+	if level < 1 or level > 6:
+		return null
 	var cues := LEFT_CUES if is_left else RIGHT_CUES
 	if codriver_language == "ru":
 		cues = RU_LEFT_CUES if is_left else RU_RIGHT_CUES
-	codriver_player.stream = cues[level - 1]
+	return cues[level - 1]
+
+
+func _speak(clip: AudioStream) -> bool:
+	if _exit_started or muted or codriver_player.playing or clip == null:
+		return false
+	codriver_player.stream = clip
 	if DisplayServer.get_name() != "headless":
 		codriver_player.play()
 	return true

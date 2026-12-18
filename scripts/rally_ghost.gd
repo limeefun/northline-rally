@@ -2,14 +2,19 @@ extends Node3D
 
 const Car := preload("res://scripts/rally_car.gd")
 const CarModel := preload("res://scripts/rally_car_model.gd")
-const DeltaModel := preload("res://scripts/rally_delta_model.gd")
-const VERSION := 1
+const Catalog := preload("res://scripts/vehicles/vehicle_catalog.gd")
+const VERSION := 2
+const LEGACY_VERSION := 1
 const SECTION := "high_pass"
 
-# A sample contains the result time, visual position, quaternion, body pitch and roll,
-# wheel spin, steering yaw and a flag marking the first sample after a recovery.
-const STRIDE := 13
+# Retain the original pose fields and cut marker, then append the other wheel
+# spins, four suspension offsets and the right steering angle.
+const LEGACY_STRIDE := 13
+const STRIDE := 21
 const CUT := 12
+const EXTRA_SPIN := 13
+const COMPRESSION := 16
+const RIGHT_STEER := 20
 
 var best_samples := PackedFloat32Array()
 var best_splits := PackedFloat32Array()
@@ -67,6 +72,11 @@ func capture(car: Car, result_time: float, cut := false) -> void:
 		model._body.rotation.x, model._body.rotation.z, model._spin,
 		model._front_steering[0].rotation.y, 1.0 if cut else 0.0,
 	])
+	for index in range(1, 4):
+		sample.append(car.wheels[index].spin)
+	for wheel in car.wheels:
+		sample.append(wheel.compression)
+	sample.append(-car.wheels[1].steer)
 	# Recovery may be requested between physics ticks. Replace that tick's sample.
 	var previous := run_samples.size() - STRIDE
 	if previous >= 0 and sample[0] <= run_samples[previous]:
@@ -95,41 +105,54 @@ func set_best(result_time: float) -> void:
 	_build_model()
 
 
-func load_replay(record: ConfigFile, result_time: float, gate_count: int) -> void:
+func load_replay(record: ConfigFile, result_time: float, gate_count: int, section := SECTION) -> void:
 	hide()
 	best_samples.clear()
 	best_splits.clear()
 	_best_replay_seconds = 0.0
-	var version: Variant = record.get_value(SECTION, "ghost_version", 0)
-	if version != VERSION:
+	var version: Variant = record.get_value(section, "ghost_version", 0)
+	if version not in [LEGACY_VERSION, VERSION]:
 		return
 	# Older recordings shared their time with the historic scalar record. A newer
 	# recording can be slower while the player is building a replay of their best run.
-	var seconds: Variant = record.get_value(SECTION, "ghost_seconds", result_time)
+	var seconds: Variant = record.get_value(section, "ghost_seconds", result_time)
 	if not (seconds is float or seconds is int) or not is_finite(float(seconds)) or float(seconds) <= 0.0:
 		return
-	var vehicle: Variant = record.get_value(SECTION, "ghost_vehicle", -1)
-	var samples: Variant = record.get_value(SECTION, "ghost_samples", PackedFloat32Array())
-	var splits: Variant = record.get_value(SECTION, "ghost_splits", PackedFloat32Array())
-	if not vehicle is int or vehicle not in [Car.Vehicle.DELTA, Car.Vehicle.NORTHLINE]:
+	var vehicle: Variant = record.get_value(section, "ghost_vehicle", -1)
+	var samples: Variant = record.get_value(section, "ghost_samples", PackedFloat32Array())
+	var splits: Variant = record.get_value(section, "ghost_splits", PackedFloat32Array())
+	if not vehicle is int or not Catalog.has_vehicle(vehicle):
 		return
 	if not samples is PackedFloat32Array or not splits is PackedFloat32Array:
 		return
+	if version == LEGACY_VERSION:
+		samples = _upgrade_samples(samples)
 	if not _valid_samples(samples, float(seconds)) or not _valid_splits(splits, float(seconds), gate_count):
 		return
-	best_vehicle = vehicle as Car.Vehicle
+	best_vehicle = vehicle
 	best_samples = samples
 	best_splits = splits
 	_best_replay_seconds = float(seconds)
 	_build_model()
 
 
-func write_replay(record: ConfigFile) -> void:
-	record.set_value(SECTION, "ghost_version", VERSION)
-	record.set_value(SECTION, "ghost_seconds", _best_replay_seconds)
-	record.set_value(SECTION, "ghost_vehicle", best_vehicle)
-	record.set_value(SECTION, "ghost_samples", best_samples)
-	record.set_value(SECTION, "ghost_splits", best_splits)
+func write_replay(record: ConfigFile, section := SECTION) -> void:
+	record.set_value(section, "ghost_version", VERSION)
+	record.set_value(section, "ghost_seconds", _best_replay_seconds)
+	record.set_value(section, "ghost_vehicle", best_vehicle)
+	record.set_value(section, "ghost_samples", best_samples)
+	record.set_value(section, "ghost_splits", best_splits)
+
+
+func _upgrade_samples(legacy: PackedFloat32Array) -> PackedFloat32Array:
+	var upgraded := PackedFloat32Array()
+	if legacy.size() % LEGACY_STRIDE != 0:
+		return upgraded
+	for index in range(0, legacy.size(), LEGACY_STRIDE):
+		upgraded.append_array(legacy.slice(index, index + LEGACY_STRIDE))
+		var spin := legacy[index + 10]
+		upgraded.append_array(PackedFloat32Array([spin, spin, spin, 0.0, 0.0, 0.0, 0.0, legacy[index + 11]]))
+	return upgraded
 
 
 func _valid_samples(samples: PackedFloat32Array, result_time: float) -> bool:
@@ -189,10 +212,14 @@ func advance(result_time: float, snap := false) -> void:
 	var rotation := _quaternion_at(best_samples, _cursor).slerp(_quaternion_at(best_samples, next), fraction)
 	_model.global_transform = Transform3D(Basis(rotation.normalized()), from.lerp(to, fraction))
 	_model._body.rotation = Vector3(_angle_at(8, next, fraction), 0.0, _angle_at(9, next, fraction))
-	for wheel in _model._wheel_spin:
-		wheel.rotation.x = _angle_at(10, next, fraction)
-	for steering in _model._front_steering:
-		steering.rotation.y = _angle_at(11, next, fraction)
+	for index in mini(4, _model._wheel_spin.size()):
+		var wheel := _model._wheel_spin[index]
+		var spin_component := 10 if index == 0 else EXTRA_SPIN + index - 1
+		wheel.rotation.x = _angle_at(spin_component, next, fraction)
+		var compression := lerpf(best_samples[_cursor + COMPRESSION + index], best_samples[next + COMPRESSION + index], fraction)
+		wheel.get_parent().position = _model._wheel_rest_positions[index] + Vector3.UP * compression
+	for index in mini(2, _model._front_steering.size()):
+		_model._front_steering[index].rotation.y = _angle_at(11 if index == 0 else RIGHT_STEER, next, fraction)
 	if snap or not visible or best_samples[_cursor + CUT] > 0.0:
 		_model.reset_physics_interpolation()
 	show()
@@ -227,8 +254,10 @@ func _build_model() -> void:
 	if is_instance_valid(_model):
 		_model.free()
 	_model_vehicle = best_vehicle
-	_model = DeltaModel.new() if best_vehicle == Car.Vehicle.DELTA else CarModel.new()
+	var specification := Catalog.create_spec(best_vehicle)
+	_model = specification.model_script.new()
 	add_child(_model)
+	_model.configure_wheel_geometry(specification)
 	_model.reset_pose()
 	for light in _model.find_children("*", "Light3D", true, false):
 		light.free()

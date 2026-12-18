@@ -26,9 +26,10 @@ var _body := Node3D.new()
 var _shell := Node3D.new()
 var _front_steering: Array[Node3D] = []
 var _wheel_spin: Array[Node3D] = []
+var _wheel_rest_positions: Array[Vector3] = []
 var _headlight_beams: Array[SpotLight3D] = []
-var _brake: StandardMaterial3D
-var _headlight_lens: StandardMaterial3D
+var _brake: Material
+var _headlight_lens: Material
 var _spin := 0.0
 var _pitch := 0.0
 var _roll := 0.0
@@ -42,13 +43,22 @@ func _ready() -> void:
 	_body.add_child(_shell)
 	_build_body()
 	_build_wheels()
+	for wheel in _wheel_spin:
+		_wheel_rest_positions.append(wheel.get_parent().position)
 	_build_headlights()
 
 
 func set_headlights(enabled: bool) -> void:
 	for beam in _headlight_beams:
 		beam.visible = enabled
-	_headlight_lens.emission_energy_multiplier = 1.9 if enabled else 0.0
+	_set_lens_emission(_headlight_lens, 1.9 if enabled else 0.0)
+
+
+func _set_lens_emission(lens: Material, energy: float) -> void:
+	if lens is ShaderMaterial:
+		lens.set_shader_parameter("emission_energy", energy)
+	else:
+		(lens as StandardMaterial3D).emission_energy_multiplier = energy
 
 
 func reset_pose() -> void:
@@ -60,9 +70,11 @@ func reset_pose() -> void:
 	_body.rotation = Vector3.ZERO
 	for pivot in _front_steering:
 		pivot.rotation.y = 0.0
-	for wheel in _wheel_spin:
+	for index in _wheel_spin.size():
+		var wheel := _wheel_spin[index]
 		wheel.rotation.x = 0.0
-	_brake.emission_energy_multiplier = 0.32
+		wheel.get_parent().position = _wheel_rest_positions[index]
+	_set_lens_emission(_brake, 0.32)
 
 
 func update_motion(
@@ -83,7 +95,27 @@ func update_motion(
 	_pitch = lerpf(_pitch, acceleration * 0.0038, response)
 	_roll = lerpf(_roll, cornering * 0.092, response)
 	_body.rotation = Vector3(_pitch, 0.0, _roll)
-	_brake.emission_energy_multiplier = 1.7 if braking else 0.32
+	_set_lens_emission(_brake, 1.7 if braking else 0.32)
+
+
+func configure_wheel_geometry(spec: Resource) -> void:
+	for index in mini(4, _wheel_spin.size()):
+		var position: Vector3 = spec.wheel_position(index)
+		position.y = spec.wheel_radius
+		_wheel_rest_positions[index] = position
+		_wheel_spin[index].get_parent().position = position
+
+
+func update_wheel_physics(wheels: Array, braking: bool) -> void:
+	for index in mini(wheels.size(), _wheel_spin.size()):
+		var wheel := _wheel_spin[index]
+		var pivot: Node3D = wheel.get_parent()
+		pivot.position = _wheel_rest_positions[index] + Vector3.UP * float(wheels[index].compression)
+		pivot.rotation.y = -float(wheels[index].steer)
+		wheel.rotation.x = float(wheels[index].spin)
+	if not wheels.is_empty():
+		_spin = wheels[0].spin
+	_set_lens_emission(_brake, 1.7 if braking else 0.32)
 
 
 func _build_body() -> void:
@@ -98,15 +130,17 @@ func _build_body() -> void:
 	var rear_glass := ShaderMaterial.new()
 	rear_glass.shader = RearGlassShader
 	var ivory_trim := _material(Color("#d9d2be"), 0.42, 0.07)
-	_headlight_lens = _material(Color("#d9d7cd"), 0.27, 0.12)
-	_headlight_lens.emission_enabled = true
-	_headlight_lens.emission = Color("#ffebbe")
-	_headlight_lens.emission_energy_multiplier = 0.0
+	var headlight_lens := _material(Color("#d9d7cd"), 0.27, 0.12)
+	headlight_lens.emission_enabled = true
+	headlight_lens.emission = Color("#ffebbe")
+	headlight_lens.emission_energy_multiplier = 0.0
+	_headlight_lens = headlight_lens
 	var turn_lens := _material(Color("#e99320"), 0.38, 0.1)
-	_brake = _material(Color("#9d2625"), 0.35, 0.05)
-	_brake.emission_enabled = true
-	_brake.emission = Color("#ef2c1c")
-	_brake.emission_energy_multiplier = 0.32
+	var brake := _material(Color("#9d2625"), 0.35, 0.05)
+	brake.emission_enabled = true
+	brake.emission = Color("#ef2c1c")
+	brake.emission_energy_multiplier = 0.32
+	_brake = brake
 
 	_add_body_panels(body_mesh, paint, graphite)
 	_add_cabin(body_mesh, paint, graphite, glass, rear_glass)

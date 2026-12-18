@@ -9,7 +9,15 @@ uniform sampler2D meadow_normal : hint_normal, filter_linear_mipmap_anisotropic,
 uniform sampler2D forest_floor : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D forest_floor_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform bool road_corridor = false;
+uniform float road_half_width = 5.1;
 uniform bool highland = false;
+uniform vec3 stage_turf_tint = vec3(1.0);
+uniform vec3 stage_rock_tint = vec3(1.0);
+uniform float stage_rockiness = 0.0;
+uniform int access_count = 0;
+uniform vec4 access_road_0 = vec4(0.0);
+uniform vec4 access_road_1 = vec4(0.0);
+uniform vec4 access_road_2 = vec4(0.0);
 uniform vec4 car_contact_pose = vec4(0.0, 0.0, 1.0, 0.0);
 uniform float car_contact_strength : hint_range(0.0, 1.0) = 0.0;
 
@@ -41,6 +49,13 @@ float car_contact_occlusion(vec2 offset, vec2 right) {
 	return max(underbody * 0.48, tires * 0.71);
 }
 
+float access_track(vec2 point, vec4 segment) {
+	vec2 direction = segment.zw - segment.xy;
+	float along = clamp(dot(point - segment.xy, direction) / max(dot(direction, direction), 0.001), 0.0, 1.0);
+	float lateral = length(point - (segment.xy + direction * along));
+	return (1.0 - smoothstep(1.85, 2.95, lateral)) * (1.0 - smoothstep(0.86, 1.0, along));
+}
+
 void vertex() {
 	world_position = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	world_normal = normalize(MODEL_NORMAL_MATRIX * NORMAL);
@@ -50,11 +65,12 @@ void fragment() {
 	vec2 p = vec2(world_position.x, -world_position.z);
 	vec3 up = normalize(world_normal);
 	float patch = field(p * 0.048) * 0.65 + field(p * 0.14) * 0.35;
-	float stone = smoothstep(0.09, 0.54, 1.0 - up.y + (patch - 0.48) * 0.39);
+	float stone = smoothstep(0.09, 0.54, 1.0 - up.y + (patch - 0.48) * 0.39 + stage_rockiness);
 	vec3 grass = vec3(0.19, 0.23, 0.12);
 	vec3 grit = vec3(0.28, 0.26, 0.22);
 	float detail = 1.0 - smoothstep(34.0, 106.0, length(VERTEX));
 	float roughness = 0.94;
+	float road = 0.0;
 
 	if (!highland) {
 		vec2 turf_uv = p * 0.38;
@@ -68,13 +84,25 @@ void fragment() {
 		grass = mix(grass, texture(forest_floor, litter_uv).rgb * vec3(0.72, 0.78, 0.73), litter);
 		grit = texture(gravel, gravel_uv).rgb * vec3(0.88, 0.88, 0.85);
 		if (road_corridor) {
-			float shoulder = 5.06 + 0.38 * (field(p * 0.23) - 0.5);
+			float shoulder = road_half_width - 0.04 + 0.38 * (field(p * 0.23) - 0.5);
 			float lateral = abs(UV.x);
-			float road = 1.0 - smoothstep(shoulder - 0.62, shoulder + 1.25, lateral);
+			road = 1.0 - smoothstep(shoulder - 0.62, shoulder + 1.25, lateral);
 			float tracks = 1.0 - smoothstep(0.21, 0.58, abs(lateral - (1.27 + 0.36 * sin(UV.y * 0.041))));
 			grit *= (1.0 - tracks * (0.05 + patch * 0.075)) * (0.89 + patch * 0.22);
 			stone = mix(stone, 1.0, road);
 			roughness = mix(roughness, texture(gravel_roughness, gravel_uv).r, road * detail);
+		}
+		if (access_count > 0) {
+			float access = access_track(world_position.xz, access_road_0);
+			if (access_count > 1) {
+				access = max(access, access_track(world_position.xz, access_road_1));
+			}
+			if (access_count > 2) {
+				access = max(access, access_track(world_position.xz, access_road_2));
+			}
+			road = max(road, access);
+			stone = mix(stone, 1.0, access);
+			roughness = mix(roughness, texture(gravel_roughness, gravel_uv).r, access * detail);
 		}
 		if (detail > 0.0) {
 			vec2 grass_slope = texture(meadow_normal, turf_uv).xy * 2.0 - 1.0;
@@ -87,7 +115,11 @@ void fragment() {
 		}
 	}
 
-	vec3 color = mix(grass, grit, stone);
+	vec3 rock_tint = mix(stage_rock_tint, vec3(1.0), road);
+	vec3 color = mix(grass * stage_turf_tint, grit * rock_tint, stone);
+	if (road_corridor) {
+		color *= COLOR.rgb;
+	}
 	AO = 1.0;
 	if (highland) {
 		float stratum = 0.87 + 0.27 * field(p * 0.018 + vec2(world_position.y * 0.012));

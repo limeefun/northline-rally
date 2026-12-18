@@ -1,0 +1,56 @@
+[gd_resource type="Resource" load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/vehicles/vehicle_spec.gd" id="1"]
+[ext_resource type="Script" path="res://scripts/rally_delta_model.gd" id="2"]
+
+[resource]
+script = ExtResource("1")
+id = 0
+display_name = "LANCIA DELTA HF INTEGRALE EVO 2"
+model_script = ExtResource("2")
+model_credit = "TARANTULA · CC BY 4.0"
+mass_kg = 1340.0
+wheelbase = 2.479
+track_front = 1.506
+track_rear = 1.504
+wheel_radius = 0.295
+body_length = 3.898
+body_width = 1.767
+center_of_mass_height = 0.55
+front_weight_fraction = 0.637
+inertia_kg_m2 = Vector3(1500, 1700, 470)
+front_spring_rate = 19900.0
+rear_spring_rate = 21300.0
+front_damping = 3500.0
+rear_damping = 2700.0
+bump_travel = 0.15
+droop_travel = 0.16
+anti_roll_rate = 12500.0
+wheel_inertia = 1.25
+max_steering_angle = 0.55
+steering_response = 9.0
+high_speed_steering_angle = 0.095
+front_cornering_stiffness = 8.3
+rear_cornering_stiffness = 9.0
+surface_grip = Vector4(0.88, 0.52, 0.43, 1.13)
+rolling_resistance = Vector4(0.035, 0.085, 0.13, 0.015)
+drag_area = 0.82
+front_torque_fraction = 0.47
+rear_torque_bias = 2.2
+drivetrain_efficiency = 0.87
+forward_ratios = PackedFloat32Array(3.5, 2.176, 1.524, 1.156, 0.917)
+reverse_ratio = 3.545
+final_drive = 3.111
+idle_rpm = 850.0
+redline_rpm = 6200.0
+upshift_rpm = 6000.0
+downshift_rpm = 2850.0
+launch_rpm = 2450.0
+shift_duration = 0.16
+torque_curve = PackedVector2Array(850, 90, 1500, 165, 2000, 260, 2500, 308, 3500, 300, 4500, 283, 5750, 257, 6200, 215)
+turbo_response = 5.0
+brake_torque = 5200.0
+front_brake_fraction = 0.67
+handbrake_torque = 3600.0
+abs_enabled = true
+reverse_speed_limit = 8.0

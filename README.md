@@ -1,14 +1,22 @@
 # Northline Rally
 
-Race a Lancia Delta or Northline Coupé down High Pass, a 1.99 km alpine gravel time trial. Follow the pace notes, clear four checkpoints and beat your personal best.
+Race a Lancia Delta or Northline Coupé on five alpine gravel stages — High Pass, Pine Ridge, Slate Gorge, Clearwater Basin and Summit Run. Follow the pace notes, negotiate ramps, pits, standing water and elevation changes, clear four checkpoints and beat your personal best on each stage.
+
+Pine Ridge zigzags between three forest-road legs with braking zones and crests. Slate Gorge sweeps around a ridge before turning back down the valley. Clearwater Basin follows a horseshoe around a lake with wet chicanes and five water crossings, while Summit Run climbs through opposing mountain terraces and uphill hairpins. Closed access-road junctions mark changes of bearing. Rock obstructions cut into alternate lanes, with roadside arrows and bilingual co-driver calls guiding drivers through the remaining passage. Jumps and flooded dips span the full drivable width. The redesigned stages have their own best times and ghosts, with the previous layouts' records preserved in the save file.
 
 ![Northline Rally gameplay showing a gravel corner, pace notes and the stage results](docs/screenshots/gameplay.gif)
 
 ## How to play
 
-Press **Enter** to start and **V** on the title screen to change cars. Open **Settings** to select English or Russian independently for the interface and the co-driver. Both default to English and the game remembers your choices locally.
+Choose a stage on the title screen, press **Enter** to start and **V** to change cars. Open **Settings** to configure the game.
 
-After your first completed recorded run, the next run includes a blue ghost of your fastest recorded drive, using the car you drove at the time. The timing panel compares your cumulative time to that replay at each checkpoint and at the finish. A negative split means you are ahead. The minimap also marks the ghost, including when the cars overlap. Earlier records keep their best time and acquire a ghost at the next valid finish, even if that run is slower. The co-driver calls the direction and severity of upcoming corners over a simulated radio. Instrumental menu music plays until the countdown starts. **M** mutes the sound, including the voice and menu music.
+- **Language** lets you select English or Russian independently for the interface and the co-driver.
+- **Screen** lets you switch between fullscreen and windowed mode and choose the resolution. The game starts in fullscreen at the current display resolution by default.
+- **Controls** lets you select keyboard or gamepad and refer to the illustrated control scheme. Gamepad vibration can be switched off here. It responds to the road surface, tire slip, braking, gear shifts, engine load, and impacts. Distinct pulses mark the start, checkpoints and finish, with a separate sequence for personal bests.
+
+The game remembers your settings locally. Both languages default to English.
+
+After your first completed recorded run, the next run on that stage includes a blue ghost of your fastest recorded drive, using the car you drove at the time. The timing panel compares your cumulative time to that replay at each checkpoint and at the finish. A negative split means you are ahead. The minimap also marks the ghost, including when the cars overlap. Earlier records keep their best time and acquire a ghost at the next valid finish, even if that run is slower. The co-driver calls the direction and severity of upcoming corners, jumps, dry and flooded pits, uphill and downhill sections, and puddles over a simulated radio. Instrumental menu music plays until the countdown starts. **M** mutes the sound, including the voice and menu music.
 
 ### Run from source
 
@@ -25,22 +33,24 @@ On macOS, use `/Applications/Godot.app/Contents/MacOS/Godot` in place of `godot`
 
 ## Controls
 
-| Key | Action |
-| --- | --- |
-| Enter | Start, resume, or retry a run, or confirm a settings selection |
-| V | Switch cars on the title screen |
-| F1 | Open Settings on the title screen |
-| W / Up | Accelerate |
-| S / Down | Brake, then reverse when held |
-| A and D / Left and Right | Steer |
-| Space | Handbrake |
-| Backspace | Recover to the road with a three-second penalty |
-| C | Switch between chase and bumper cameras |
-| H | Toggle headlights |
-| M | Toggle sound |
-| R | Restart the run |
-| Esc | Pause, resume, return to the menu from the results screen, or close Settings |
-| Tab / Shift+Tab, arrows | Navigate Settings |
+| Keyboard | Gamepad | Action |
+| --- | --- | --- |
+| Enter | A | Start, resume, retry, or confirm a selection |
+| V | D-pad, then A | Switch cars on the title screen |
+| Left / Right | D-pad, then A | Select a stage on the title screen |
+| F1 | D-pad, then A | Open Settings on the title screen |
+| W / Up | RT | Accelerate |
+| S / Down | LT | Brake, then reverse when held |
+| A and D / Left and Right | Left stick | Steer |
+| Space | X | Handbrake |
+| Backspace | RB | Recover to the road with a three-second penalty |
+| C | Y | Switch between chase and bumper cameras |
+| H | LB | Toggle headlights |
+| M | Right stick button | Toggle sound |
+| R | View / Select | Restart the run |
+| Esc | Start | Pause or resume a run |
+| Esc | B | Return from results, or close Settings |
+| Tab / Shift+Tab, arrows | D-pad / Left stick | Navigate menus |
 
 ## Screenshots
 
@@ -56,17 +66,24 @@ On macOS, use `/Applications/Godot.app/Contents/MacOS/Godot` in place of `godot`
 - [x] **Voiced co-driver cues.** Hear the upcoming turn direction and severity so you can keep your eyes on the road.
 - [x] **Settings and localization.** English and Russian interface and radio co-driver languages, saved independently, with instrumental music on the title screen.
 
+### New features
+
+- [x] **Five stages.** Longer, more winding alpine routes with jumps, dry and flooded pits, puddles, climbs and descents.
+- [x] **Terrain pace notes.** English and Russian radio calls for upcoming road hazards and grades.
+- [x] **Screen and controls.** Fullscreen at the display's current resolution, adjustable resolution, gamepad input and illustrated controls.
+
+- [x] **Vehicle physics.** Four-wheel suspension, tire slip, torque-based engines and independent car specifications. The Delta uses permanent AWD and the Northline Coupé uses RWD.
+
 ### Future ideas
 
-- **Second rally stage.** Tight hairpins, elevation changes, and a climb from the forest to an open alpine pass.
-- **Distinct car handling.** Give the Lancia Delta and Northline Coupé different traction on corner exit, braking stability, and handbrake response.
-- **Gamepad support and graphics presets.** Add adjustable stick dead zones and quality settings for 1080p play.
+- **Graphics presets.** Add adjustable quality settings for different hardware.
 - **Weather and night stages.** Add rain, fog, and night runs. Wet gravel changes braking distances and how the car slides.
 - **Championship mode.** Link several stages with a combined time and repairs between runs.
 
 ## Under the hood
 
 - [How High Pass generates pace notes](docs/pace-notes.md) follows one real turn from the road centerline to the HUD.
+- [Vehicle physics and adding new cars](docs/vehicle-physics.md).
 - [Stage generation](scripts/rally_stage.gd), [pace-note logic](scripts/rally.gd), and the [automated stage drive](tests/smoke.gd).
 - The [ghost recorder](scripts/rally_ghost.gd) keeps the visual state and cumulative splits of the fastest recorded run alongside the historic best time.
 
@@ -78,11 +95,23 @@ After importing the assets, run the automated full-stage drive from the reposito
 godot --headless --path . --fixed-fps 60 --script res://tests/smoke.gd
 ```
 
+The vehicle physics test measures Delta acceleration, braking, wheel loads, surface contact, landing and independent vehicle profiles.
+
+```sh
+godot --headless --path . --fixed-fps 60 --script res://tests/vehicle_physics.gd
+```
+
 The 0.2 regression test covers the ghost across record attempts, recovery, pause, restart, vehicle changes, legacy records, corrupt replay data and co-driver cues.
 
 ```sh
 godot --headless --path . --fixed-fps 60 --script res://tests/roadmap_02.gd
 godot --headless --path . --fixed-fps 60 --script res://tests/settings.gd
+```
+
+The stage design test checks the density of corners, road-edge collisions, passable rock obstructions, full-width obstacles, complete drives on stages 2–5, and separate records for the redesigned routes.
+
+```sh
+godot --headless --path . --fixed-fps 60 --script res://tests/stages.gd
 ```
 
 To measure frame times during a run at 1920 × 1080, use the windowed test with VSync disabled.

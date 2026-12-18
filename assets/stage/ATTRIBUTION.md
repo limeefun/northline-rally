@@ -15,3 +15,5 @@ The mountain relief comes from Copernicus DEM GLO-30 tile N45 E006. The game use
 Produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.
 
 The organisations in charge of the Copernicus programme by law or by delegation do not incur any liability for any use of the Copernicus WorldDEM-30.
+
+The tileable water ripple textures `water_normal_a.png` and `water_normal_b.png` are from [Stylized Water by GodotLearning](https://godotlearning.com/shaders/stylized-water), published under CC0 1.0 Universal. Northline Rally uses these with its own depth-based water material.

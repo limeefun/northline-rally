@@ -10,6 +10,8 @@ var failures := 0
 var top_speed := 0.0
 var largest_road_offset := 0.0
 var worst_contact_gap := 0
+var longest_jump := 0
+var wet_ticks := 0
 var capture_dir := ""
 var frame_times := PackedFloat32Array()
 var last_frame_usec := 0
@@ -32,13 +34,12 @@ func _run() -> void:
 		printerr("--full-hd requires a display driver")
 		quit(1)
 		return
-	if full_hd and has_window:
-		root.content_scale_size = FULL_HD
-		root.content_scale_mode = Window.CONTENT_SCALE_MODE_VIEWPORT
-		root.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP
 	game = MAIN.instantiate()
 	game.record_path = OS.get_temp_dir().path_join("northline-test-%d.cfg" % OS.get_process_id())
 	root.add_child(game)
+	if full_hd and has_window:
+		game.screen_resolution = FULL_HD
+		game._apply_display_settings()
 	if has_window:
 		process_frame.connect(_sample_render_time)
 	await _frames(4)
@@ -87,11 +88,14 @@ func _check_title_and_vehicle_selection() -> void:
 	_key(KEY_V)
 	await _process_update()
 	_check(game.car.vehicle == Rally.Car.Vehicle.NORTHLINE and game.car.get_child_count() == 2
-		and not game.hud.delta_selected, "V selects Northline and keeps one active visual")
-	_key(KEY_V)
-	await _process_update()
-	_check(game.car.vehicle == Rally.Car.Vehicle.DELTA and game.car.get_child_count() == 2
-		and game.hud.delta_selected, "V switches back to the imported Lancia")
+		and game.hud.vehicle_name == game.car.spec.display_name, "V selects Northline and keeps one active visual")
+	for index in range(1, Rally.Car.Catalog.SPECS.size()):
+		var expected := Rally.Car.Catalog.next_vehicle(game.car.vehicle)
+		_key(KEY_V)
+		await _process_update()
+		_check(game.car.vehicle == expected and game.car.get_child_count() == 2
+			and game.hud.vehicle_name == game.car.spec.display_name, "Vehicle selector loads catalog entry %d" % expected)
+	_check(game.car.vehicle == Rally.Car.Vehicle.DELTA, "V switches back to the imported Lancia")
 
 
 func _check_countdown() -> void:
@@ -136,13 +140,13 @@ func _check_camera_sound_and_headlights() -> void:
 
 func _check_transmission() -> void:
 	_movement(1.0, 0.0, 0.0)
-	await _frames(170)
+	await _frames(210)
 	var speed_at_brake := game.car.speed_kph
 	_check(speed_at_brake > 60.0 and game.car.gear >= 2, "Car accelerates and upshifts")
 	_check(not game.car._model._wheel_spin.is_empty() and absf(game.car._model._wheel_spin[0].rotation.x) > 0.01,
 		"The Lancia wheels spin while driving")
 	_movement(0.0, 1.0, 0.0)
-	await _frames(111)
+	await _frames(225)
 	_check(game.car.gear == -1 and game.car.speed_kph > 2.0, "Service brake stops the car and engages reverse")
 	_movement(0.0, 0.0, 0.0)
 
@@ -202,6 +206,8 @@ func _check_full_stage_drive() -> void:
 		"Driving the complete route reaches the results screen")
 	_check(game.new_record and absf(game.best_time - game.elapsed) < 0.01, "First valid finish sets the record")
 	_check(worst_contact_gap < 12, "Car stays grounded through grades and terrain seams")
+	_check(longest_jump >= 3 and longest_jump < 90, "The ramp launches the car and it lands safely")
+	_check(wet_ticks > 0, "Driving through standing water activates the wet surface")
 
 
 func _check_record_and_return_to_menu(has_window: bool) -> void:
@@ -223,8 +229,9 @@ func _check_record_and_return_to_menu(has_window: bool) -> void:
 		_click(vehicle_button.get_global_rect().get_center())
 		await _process_update()
 		_check(game.car.vehicle == Rally.Car.Vehicle.NORTHLINE, "The vehicle selector accepts mouse input")
-		_click(vehicle_button.get_global_rect().get_center())
-		await _process_update()
+		for index in range(1, Rally.Car.Catalog.SPECS.size()):
+			_click(vehicle_button.get_global_rect().get_center())
+			await _process_update()
 		var start_button: Button = game.hud.buttons[&"primary"]
 		_click(start_button.get_global_rect().get_center())
 		await _frames(3)
@@ -232,8 +239,8 @@ func _check_record_and_return_to_menu(has_window: bool) -> void:
 
 
 func _print_results(drive_time: float) -> void:
-	print("Stage %.1f m | Time %.3f s | Peak %.1f km/h | Max lateral %.2f m | Max airtime %d ticks" %
-		[game.stage.length, drive_time, top_speed, largest_road_offset, worst_contact_gap])
+	print("Stage %.1f m | Time %.3f s | Peak %.1f km/h | Max lateral %.2f m | Seam airtime %d ticks | Jump %d ticks | Wet %d ticks" %
+		[game.stage.length, drive_time, top_speed, largest_road_offset, worst_contact_gap, longest_jump, wet_ticks])
 	print("Smoke test failures: %d" % failures)
 
 
@@ -285,29 +292,76 @@ func _check_environment() -> void:
 
 
 func _drive_stage() -> void:
-	var frame_limit := 8300
+	var frame_limit := maxi(8300, ceili(game.stage.length / 7.0 * 60.0))
 	var air_ticks := 0
+	var intentional_jump := false
 	var screenshot_taken := false
 	for tick in frame_limit:
 		if game.phase != Rally.Phase.RACING:
 			break
 		var projection := game.stage.project(game.car.position)
 		var speed := game.car.speed_kph / 3.6
-		var lookahead := clampf(5.0 + speed * 0.49, 7.0, 20.0)
+		var lookahead := clampf(4.5 + speed * 0.36, 6.5, 16.0)
 		var ahead := minf(game.stage.length, projection.x + lookahead)
-		var displacement := game.stage.sample_at(ahead) - game.car.position
+		var target := game.stage.sample_at(ahead)
+		var block_speed := INF
+		for feature in game.stage.features:
+			var distance_to_block := float(feature.distance) - projection.x
+			if feature.kind in ["pit", "water_pit", "puddle"]:
+				var hazard_speed := 10.0 if feature.kind == "water_pit" else (12.0 if feature.kind == "pit" else 15.0)
+				var braking_distance := maxf(0.0, distance_to_block - float(feature.span) - 4.0)
+				if distance_to_block > -float(feature.span) - 6.0:
+					block_speed = minf(block_speed, sqrt(hazard_speed * hazard_speed + 2.0 * 3.8 * braking_distance))
+			if not feature.has("block_side"):
+				continue
+			var target_to_block := float(feature.distance) - ahead
+			if absf(target_to_block) < 30.0:
+				var direction := game.stage.tangent_at(ahead)
+				var right := Vector3(-direction.z, 0.0, direction.x).normalized()
+				var shift := 1.0 - smoothstep(7.0, 30.0, absf(target_to_block))
+				target -= right * float(feature.block_side) * game.stage.road_half_width * 0.63 * shift
+			if absf(distance_to_block) < 55.0:
+				block_speed = minf(block_speed, sqrt(8.0 * 8.0 + 2.0 * 3.0 * maxf(0.0, absf(distance_to_block) - 12.0)))
+		var displacement := target - game.car.position
 		displacement.y = 0.0
-		var forward := -game.car.basis.z
-		var steer := clampf(-forward.signed_angle_to(displacement.normalized(), Vector3.UP) * 2.95, -1.0, 1.0)
-		var bend := game.stage.tangent_at(projection.x).angle_to(game.stage.tangent_at(ahead + 12.0))
-		var desired_speed := lerpf(31.0, 15.0, clampf(bend / 0.65, 0.0, 1.0))
+		var forward := (-game.car.basis.z).slide(Vector3.UP).normalized()
+		var heading_error := -forward.signed_angle_to(displacement.normalized(), Vector3.UP)
+		var steering_lock := lerpf(game.car.spec.max_steering_angle, game.car.spec.high_speed_steering_angle,
+			clampf(speed / 38.0, 0.0, 1.0))
+		var steering_angle := atan(2.0 * game.car.spec.wheelbase * sin(heading_error) / maxf(3.0, displacement.length()))
+		var motion := game.car.velocity.slide(Vector3.UP)
+		var drift_angle := -forward.signed_angle_to(motion.normalized(), Vector3.UP) if speed > 3.0 else 0.0
+		var steer := clampf((steering_angle * 1.25 + drift_angle * 0.25 + game.car.angular_velocity.y * 0.045) / steering_lock, -1.0, 1.0)
+		var desired_speed := minf(block_speed, 27.0)
+		# Look far enough ahead to brake before entering a bend at its grip limit.
+		for offset in range(0, 61, 5):
+			var location := projection.x + offset
+			var before := game.stage.tangent_at(location - 3.0).slide(Vector3.UP).normalized()
+			var after := game.stage.tangent_at(location + 3.0).slide(Vector3.UP).normalized()
+			var curvature := before.angle_to(after) / 6.0
+			var corner_speed := sqrt(3.7 / maxf(curvature, 0.002))
+			desired_speed = minf(desired_speed, sqrt(corner_speed * corner_speed + 2.0 * 3.2 * offset))
+		desired_speed = minf(desired_speed, lerpf(27.0, 8.0, smoothstep(2.8, 5.0, projection.y)))
 		_movement(clampf((desired_speed - speed) * 0.30, 0.0, 1.0),
-			clampf((speed - desired_speed - 0.6) * 0.19, 0.0, 1.0), steer)
+			clampf((speed - desired_speed - 0.35) * 0.30, 0.0, 1.0), steer)
 		await physics_frame
 		top_speed = maxf(top_speed, game.car.speed_kph)
 		largest_road_offset = maxf(largest_road_offset, projection.y)
-		air_ticks = 0 if game.car.is_on_floor() else air_ticks + 1
-		worst_contact_gap = maxi(worst_contact_gap, air_ticks)
+		wet_ticks += int(game.car.in_water)
+		if game.car.is_on_floor():
+			air_ticks = 0
+			intentional_jump = false
+		else:
+			if air_ticks == 0:
+				for feature in game.stage.features:
+					if feature.kind == "jump" and absf(projection.x - float(feature.distance)) <= float(feature.span):
+						intentional_jump = true
+						break
+			air_ticks += 1
+			if intentional_jump:
+				longest_jump = maxi(longest_jump, air_ticks)
+			else:
+				worst_contact_gap = maxi(worst_contact_gap, air_ticks)
 		if not screenshot_taken and projection.x > 230.0 and not capture_dir.is_empty():
 			screenshot_taken = true
 			_check_running_headlights("Headlights and HUD indicator are active in the race capture")

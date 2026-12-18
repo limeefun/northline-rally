@@ -4,6 +4,7 @@ const Stage := preload("res://scripts/rally_stage.gd")
 const Car := preload("res://scripts/rally_car.gd")
 const HUD := preload("res://scripts/rally_hud.gd")
 const Sound := preload("res://scripts/rally_sound.gd")
+const Ghost := preload("res://scripts/rally_ghost.gd")
 const SKY_PANORAMA := preload("res://assets/high-pass-sky.hdr")
 const Phase := HUD.Phase
 
@@ -55,6 +56,7 @@ var stage: Stage
 var car: Car
 var hud: HUD
 var sound: Sound
+var ghost: Ghost
 var camera: Camera3D
 var phase := Phase.MENU
 var resume_phase := Phase.RACING
@@ -79,6 +81,9 @@ var frame_forward := Vector3.FORWARD
 var frame_target := Vector3.ZERO
 var pace_notes: Array[PaceNote] = []
 var next_note := 0
+var spoken_notes := PackedByteArray()
+var has_split_delta := false
+var last_split_delta := 0.0
 var dust: GPUParticles3D
 var quit_requested := false
 var _hud_display := HUD.DisplayState.new()
@@ -112,6 +117,8 @@ func _ready() -> void:
 	add_child(camera)
 	sound = Sound.new()
 	add_child(sound)
+	ghost = Ghost.new()
+	add_child(ghost)
 	_build_dust()
 	_place_car(SPAWN_DISTANCE)
 	_load_record()
@@ -210,6 +217,10 @@ func _start() -> void:
 	off_route_seconds = 0.0
 	next_gate = 0
 	next_note = 0
+	spoken_notes.resize(pace_notes.size())
+	spoken_notes.fill(0)
+	has_split_delta = false
+	last_split_delta = 0.0
 	alert = ""
 	alert_seconds = 0.0
 	go_seconds = 0.0
@@ -217,6 +228,8 @@ func _start() -> void:
 	car.drive_enabled = false
 	dust.speed_scale = 1.0
 	_place_car(SPAWN_DISTANCE)
+	ghost.begin_run(car)
+	sound.stop_note()
 	sound.count(false)
 
 
@@ -225,6 +238,7 @@ func _pause() -> void:
 	phase = Phase.PAUSED
 	car.process_mode = Node.PROCESS_MODE_DISABLED
 	dust.speed_scale = 0.0
+	sound.pause_note(true)
 
 
 func _resume() -> void:
@@ -232,6 +246,7 @@ func _resume() -> void:
 	car.reset_physics_interpolation()
 	car.process_mode = Node.PROCESS_MODE_INHERIT
 	dust.speed_scale = 1.0
+	sound.pause_note(false)
 
 
 func _go_to_menu() -> void:
@@ -239,6 +254,8 @@ func _go_to_menu() -> void:
 	car.process_mode = Node.PROCESS_MODE_INHERIT
 	car.drive_enabled = false
 	dust.speed_scale = 1.0
+	ghost.hide()
+	sound.stop_note()
 	_place_car(SPAWN_DISTANCE)
 
 
@@ -252,12 +269,20 @@ func _place_car(distance: float) -> void:
 
 
 func _recover() -> void:
+	ghost.capture(car, elapsed + penalty)
 	penalty += RECOVERY_PENALTY
 	_place_car(recovery_distance)
+	ghost.capture(car, elapsed + penalty, true)
+	ghost.advance(elapsed + penalty, true)
 	distance_along = recovery_distance
 	lateral_distance = 0.0
 	off_route_seconds = 0.0
 	next_note = 0
+	sound.stop_note()
+	# Approaching a bend again from outside its call zone warrants another cue.
+	for index in pace_notes.size():
+		if pace_notes[index].distance - distance_along > PACE_NOTE_LOOKAHEAD:
+			spoken_notes[index] = 0
 	_notify("ВОЗВРАТ НА ТРАССУ  +3 С", 2.5)
 
 
@@ -267,9 +292,13 @@ func _physics_process(delta: float) -> void:
 			_tick_countdown(delta)
 		Phase.RACING:
 			elapsed += delta
+			ghost.capture(car, elapsed + penalty)
 			go_seconds = maxf(0.0, go_seconds - delta)
 			alert_seconds = maxf(0.0, alert_seconds - delta)
 			_update_stage(delta)
+			if phase == Phase.RACING:
+				ghost.advance(elapsed + penalty)
+				_update_codriver()
 
 
 func _tick_countdown(delta: float) -> void:
@@ -278,6 +307,8 @@ func _tick_countdown(delta: float) -> void:
 	if countdown <= COUNTDOWN_EPSILON:
 		phase = Phase.RACING
 		car.drive_enabled = true
+		ghost.capture(car, 0.0)
+		ghost.advance(0.0, true)
 		go_seconds = 0.85
 		sound.count(true)
 	elif ceili(countdown - COUNTDOWN_EPSILON) < previous_count:
@@ -304,6 +335,11 @@ func _update_stage(delta: float) -> void:
 	var in_gate_window := distance_along >= gate_distance and distance_along <= gate_distance + GATE_WINDOW
 	if not in_corridor or not in_gate_window:
 		return
+	var result := elapsed + penalty
+	ghost.checkpoint(result)
+	has_split_delta = ghost.is_comparable(next_gate)
+	if has_split_delta:
+		last_split_delta = ghost.split_delta(next_gate, result)
 	next_gate += 1
 	if next_gate == gates.size():
 		_finish()
@@ -315,14 +351,23 @@ func _update_stage(delta: float) -> void:
 func _finish() -> void:
 	phase = Phase.FINISHED
 	car.drive_enabled = false
+	ghost.hide()
+	sound.stop_note()
 	var result := elapsed + penalty
 	new_record = best_time <= 0.0 or result < best_time
 	if new_record:
 		best_time = result
+		ghost.set_best()
 		var record := ConfigFile.new()
 		record.set_value("high_pass", "best_seconds", best_time)
-		var status := record.save(record_path)
+		ghost.write_replay(record)
+		var temporary_path := "%s.%d.tmp" % [record_path, OS.get_process_id()]
+		var status := record.save(temporary_path)
+		if status == OK:
+			status = DirAccess.rename_absolute(temporary_path, record_path)
 		if status != OK:
+			if FileAccess.file_exists(temporary_path):
+				DirAccess.remove_absolute(temporary_path)
 			push_warning("Could not save the High Pass record: " + error_string(status))
 	sound.count(true)
 
@@ -333,6 +378,7 @@ func _load_record() -> void:
 		var seconds: Variant = record.get_value("high_pass", "best_seconds", 0.0)
 		if (seconds is float or seconds is int) and is_finite(float(seconds)):
 			best_time = maxf(0.0, float(seconds))
+		ghost.load_replay(record, best_time, gates.size())
 
 
 func _notify(message: String, seconds: float) -> void:
@@ -371,12 +417,21 @@ func _current_pace_note() -> PaceNote:
 	return note if note.distance - distance_along <= PACE_NOTE_LOOKAHEAD else null
 
 
+func _update_codriver() -> void:
+	var note := _current_pace_note()
+	if note == null or note.distance < distance_along or spoken_notes[next_note] != 0:
+		return
+	if sound.speak_note(note.is_left, note.level):
+		spoken_notes[next_note] = 1
+
+
 func _process(delta: float) -> void:
 	if phase != Phase.MENU and phase != Phase.PAUSED:
 		_update_camera(delta)
 	var driving := phase == Phase.RACING or phase == Phase.FINISHED
 	dust.emitting = driving and car.speed_kph > 20.0
 	var car_pose := car.get_global_transform_interpolated()
+	ghost.update_opacity(car_pose.origin, camera.global_position)
 	dust.global_position = car_pose * Vector3(0.0, 0.27, 1.65)
 	stage.update_car_contact(car_pose)
 	var load_amount := Input.get_action_strength(&"throttle") if phase == Phase.RACING else 0.0
@@ -399,6 +454,10 @@ func _update_hud() -> void:
 	_hud_display.notice = _hud_notice()
 	_hud_display.muted = sound.muted
 	_hud_display.headlights = car.headlights_on
+	_hud_display.has_ghost = ghost.has_replay()
+	_hud_display.has_split_delta = has_split_delta
+	_hud_display.split_delta = last_split_delta
+	_hud_display.checkpoint = next_gate
 
 	var note := _current_pace_note() if phase == Phase.RACING else null
 	if note == null:

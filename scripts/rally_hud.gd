@@ -30,6 +30,10 @@ class DisplayState:
 	var notice := ""
 	var muted := false
 	var headlights := false
+	var has_ghost := false
+	var has_split_delta := false
+	var split_delta := 0.0
+	var checkpoint := 0
 
 var _display: DisplayState
 var _phase := -1
@@ -235,6 +239,8 @@ func _draw_title(view: Vector2) -> void:
 	_text(Vector2(63, top + 552), best_label, 13, PAPER, mono_font)
 	if delta_selected:
 		_text(Vector2(63, top + 576), "3D-МОДЕЛЬ  TARANTULA  ·  CC BY 4.0", 11, SUBTLE, bold_font)
+	if _display.has_ghost:
+		_text(Vector2(63, top + 600), "ПРИЗРАК РЕКОРДА", 12, Color("#a3dce1"), bold_font)
 	_text(Vector2(62, view.y - 26), "WASD / СТРЕЛКИ   УПРАВЛЕНИЕ", 13, PAPER, bold_font)
 	_text(Vector2(369, view.y - 26), "SPACE   РУЧНИК", 13, SUBTLE, bold_font)
 	_text(Vector2(558, view.y - 26), "C   КАМЕРА", 13, SUBTLE, bold_font)
@@ -251,6 +257,15 @@ func _draw_instruments(view: Vector2) -> void:
 	_panel(Rect2(top + Vector2(13, 71), Vector2(190, 3)), HAIRLINE)
 	var progress_width := 190.0 * clampf(_display.stage_progress, 0.0, 1.0)
 	_panel(Rect2(top + Vector2(13, 71), Vector2(progress_width, 3)), GOLD)
+	if _display.has_split_delta:
+		_panel(Rect2(top + Vector2(0, 92), Vector2(216, 58)), PANEL)
+		var split_label := "К РЕКОРДУ  %d/4" % _display.checkpoint if _display.checkpoint <= 4 else "К РЕКОРДУ  ·  ФИНИШ"
+		_text(top + Vector2(15, 110), split_label, 12, SUBTLE, bold_font)
+		_text(top + Vector2(12, 138), format_delta(_display.split_delta), 20,
+			_delta_color(_display.split_delta), mono_font)
+	elif _display.has_ghost and (_phase == Phase.RACING or _phase == Phase.COUNTDOWN):
+		_panel(Rect2(top + Vector2(0, 92), Vector2(216, 26)), PANEL)
+		_text(top + Vector2(12, 110), "ПРИЗРАК РЕКОРДА", 12, Color("#a3dce1"), bold_font)
 	if headlights:
 		var lamp := Vector2(view.x - 170.0, 27.0)
 		_panel(Rect2(lamp, Vector2(82.0, 43.0)), PANEL)
@@ -349,8 +364,14 @@ func _draw_results(view: Vector2) -> void:
 	_center(center + Vector2(0, -68), "Финиш", 49, PAPER, bold_font)
 	_center(center + Vector2(0, 8), format_time(_display.total_time), 56, PAPER, mono_font)
 	_center(center + Vector2(0, 48), "ЛУЧШЕЕ   " + format_time(_display.best_time), 15, GOLD, mono_font)
+	var penalty_y := 82.0
+	if _display.has_split_delta:
+		var comparison := "К ПРЕЖНЕМУ РЕКОРДУ" if _display.new_record else "К РЕКОРДУ"
+		_center(center + Vector2(0, 78), comparison + "   " + format_delta(_display.split_delta), 14,
+			_delta_color(_display.split_delta), mono_font)
+		penalty_y = 101.0
 	if _display.penalty > 0.0:
-		_center(center + Vector2(0, 82), "ШТРАФ   +%.0f С" % _display.penalty, 13, SUBTLE, bold_font)
+		_center(center + Vector2(0, penalty_y), "ШТРАФ   +%.0f С" % _display.penalty, 13, SUBTLE, bold_font)
 
 
 func _panel(rect: Rect2, color: Color) -> void:
@@ -374,3 +395,16 @@ static func format_time(seconds: float) -> String:
 	var millis := roundi(maxf(0.0, seconds) * 1000.0)
 	@warning_ignore("integer_division")
 	return "%02d:%02d.%03d" % [millis / 60000, (millis / 1000) % 60, millis % 1000]
+
+
+static func format_delta(seconds: float) -> String:
+	var sign_text := "−" if seconds <= -0.0005 else ("+" if seconds >= 0.0005 else "±")
+	return "%s%s" % [sign_text, format_time(absf(seconds))]
+
+
+static func _delta_color(seconds: float) -> Color:
+	if seconds < -0.0005:
+		return Color("#b9dba7")
+	if seconds > 0.0005:
+		return Color("#f0ad8e")
+	return PAPER

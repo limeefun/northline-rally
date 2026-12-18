@@ -5,22 +5,38 @@ signal playback_drained
 const SAMPLE_RATE := 22050
 const BEAT_HZ := 32.0
 const DRAIN_TIMEOUT_USEC := 130_000
+const LEFT_CUES := [
+	preload("res://assets/codriver/left_1.wav"), preload("res://assets/codriver/left_2.wav"),
+	preload("res://assets/codriver/left_3.wav"), preload("res://assets/codriver/left_4.wav"),
+	preload("res://assets/codriver/left_5.wav"), preload("res://assets/codriver/left_6.wav"),
+]
+const RIGHT_CUES := [
+	preload("res://assets/codriver/right_1.wav"), preload("res://assets/codriver/right_2.wav"),
+	preload("res://assets/codriver/right_3.wav"), preload("res://assets/codriver/right_4.wav"),
+	preload("res://assets/codriver/right_5.wav"), preload("res://assets/codriver/right_6.wav"),
+]
 
 var motor := AudioStreamPlayer.new()
 var gravel := AudioStreamPlayer.new()
 var signal_player := AudioStreamPlayer.new()
+var codriver_player := AudioStreamPlayer.new()
 var ready_sound: AudioStreamWAV
 var go_sound: AudioStreamWAV
-var muted := false
+var muted := false:
+	set(value):
+		muted = value
+		if muted:
+			stop_note()
 var _exit_started := false
 var _exit_drained := false
 
 
 func _ready() -> void:
-	for player in [motor, gravel, signal_player]:
+	for player in [motor, gravel, signal_player, codriver_player]:
 		# Stop before Godot pauses the player during its exit-tree notification.
 		player.tree_exiting.connect(player.stop)
 		add_child(player)
+	codriver_player.volume_db = -3.0
 	if DisplayServer.get_name() == "headless":
 		return
 	motor.stream = _make_motor()
@@ -65,6 +81,25 @@ func count(start: bool) -> void:
 	signal_player.play()
 
 
+func speak_note(is_left: bool, level: int) -> bool:
+	if _exit_started or muted or codriver_player.playing or level < 1 or level > 6:
+		return false
+	var cues := LEFT_CUES if is_left else RIGHT_CUES
+	codriver_player.stream = cues[level - 1]
+	if DisplayServer.get_name() != "headless":
+		codriver_player.play()
+	return true
+
+
+func pause_note(paused: bool) -> void:
+	codriver_player.stream_paused = paused
+
+
+func stop_note() -> void:
+	codriver_player.stop()
+	codriver_player.stream_paused = false
+
+
 func drain_before_exit() -> void:
 	if _exit_drained:
 		return
@@ -75,6 +110,7 @@ func drain_before_exit() -> void:
 	motor.stop()
 	gravel.stop()
 	signal_player.stop()
+	stop_note()
 	if DisplayServer.get_name() != "headless":
 		var tree := get_tree()
 		var stopped_at := Time.get_ticks_usec()

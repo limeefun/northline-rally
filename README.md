@@ -8,6 +8,8 @@ Race a Lancia Delta or Northline Coupé down High Pass, a 1.99 km alpine gravel 
 
 Press **Enter** to start and **V** on the title screen to change cars. The interface is in Russian and the game saves your best time locally.
 
+After you set a new personal best, the next run includes a translucent blue ghost of that drive, using the car you drove at the time. The timing panel compares your cumulative time to the record at each checkpoint and at the finish. A negative split means you are ahead. Records made before 0.2 keep their best time and acquire a ghost when you beat it. The Russian co-driver calls the direction and severity of upcoming corners; the **M** sound control also mutes the voice.
+
 ### Run from source
 
 Install [Godot 4.8](https://godotengine.org/download/archive/4.8-stable/), clone or download this repository, and import `project.godot` in the Godot Project Manager. Wait for the asset import to finish and press **F5**. The project bundles its models and textures and runs offline after import.
@@ -46,10 +48,10 @@ On macOS, use `/Applications/Godot.app/Contents/MacOS/Godot` in place of `godot`
 
 ## Roadmap
 
-### Planned for 0.2
+### Version 0.2
 
-- [ ] **Personal-best ghost.** Race against a replay of your fastest run and see how far ahead or behind you are at each checkpoint.
-- [ ] **Voiced co-driver cues.** Hear the upcoming turn direction and severity so you can keep your eyes on the road.
+- [x] **Personal-best ghost.** Race against a replay of your fastest run and see how far ahead or behind you are at each checkpoint.
+- [x] **Voiced co-driver cues.** Hear the upcoming turn direction and severity so you can keep your eyes on the road.
 
 ### Future ideas
 
@@ -62,7 +64,8 @@ On macOS, use `/Applications/Godot.app/Contents/MacOS/Godot` in place of `godot`
 ## Under the hood
 
 - [How High Pass generates pace notes](docs/pace-notes.md) follows one real turn from the road centerline to the HUD.
-- [Stage generation](scripts/rally_stage.gd), [pace-note logic](scripts/rally.gd#L343), and the [automated stage drive](tests/smoke.gd).
+- [Stage generation](scripts/rally_stage.gd), [pace-note logic](scripts/rally.gd), and the [automated stage drive](tests/smoke.gd).
+- The [ghost recorder](scripts/rally_ghost.gd) keeps the visual state and cumulative splits of the personal best.
 
 ## Testing
 
@@ -70,6 +73,12 @@ After importing the assets, run the automated full-stage drive from the reposito
 
 ```sh
 godot --headless --path . --fixed-fps 60 --script res://tests/smoke.gd
+```
+
+The 0.2 regression test covers the ghost across record attempts, recovery, pause, restart, vehicle changes, legacy records, corrupt replay data and co-driver cues.
+
+```sh
+godot --headless --path . --fixed-fps 60 --script res://tests/roadmap_02.gd
 ```
 
 To measure frame times during a run at 1920 × 1080, use the windowed test with VSync disabled.
@@ -88,4 +97,5 @@ The original Northline Rally game code is licensed under the [MIT License](LICEN
 
 - TARANTULA created the original Lancia Delta model and body texture under CC BY 4.0. Northline Rally adapts the model for steering, wheel animation, and working lights. [Vehicle credits](assets/vehicles/lancia_delta/ATTRIBUTION.md)
 - High Pass uses assets from Poly Haven and Free Game 3D Assets, with mountain relief adapted from Copernicus DEM. [Environment credits](assets/stage/ATTRIBUTION.md)
+- The offline Russian co-driver recordings were generated using Piper and the `ru_RU-dmitri-medium` voice. [Voice credits](assets/codriver/ATTRIBUTION.md)
 - The title-screen illustration was created with ImageGen.

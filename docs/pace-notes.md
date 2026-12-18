@@ -14,7 +14,7 @@ var after := stage.tangent_at(cursor + 20.0)
 var turn := rad_to_deg(before.signed_angle_to(after, Vector3.UP))
 ```
 
-In the project's coordinate system, a positive angle signals a left turn and a negative angle signals a right turn. A sample qualifies when the angle's magnitude reaches 15°. The scan groups consecutive qualifying samples with the same sign and keeps the strongest one. It closes the group when the angle drops below 15° or changes sign, then places a note 10 m before the strongest sample. [Note generation](../scripts/rally.gd#L343) · [Centerline sampling](../scripts/rally_stage.gd#L84)
+In the project's coordinate system, a positive angle signals a left turn and a negative angle signals a right turn. A sample qualifies when the angle's magnitude reaches 15°. The scan groups consecutive qualifying samples with the same sign and keeps the strongest one. It closes the group when the angle drops below 15° or changes sign, then places a note 10 m before the strongest sample. [Note generation](../scripts/rally.gd) · [Centerline sampling](../scripts/rally_stage.gd#L84)
 
 ## Turn the bend into a HUD cue
 
@@ -24,7 +24,7 @@ The note lands at **282 m** after the 10 m offset. Around **230 m**, the car has
 
 ![Northline Rally on High Pass with a Left 6, 50 m pace note at the top of the gameplay HUD](screenshots/race.jpg)
 
-During the run the game projects the car onto the route. The HUD shows the next note when its marker is within 150 m ahead and advances after the car passes the marker by more than 9 m. The cue stays visible near its marker even after the displayed distance rounds to zero. [Note selection](../scripts/rally.gd#L365) · [HUD rendering](../scripts/rally_hud.gd#L276)
+During the run the game projects the car onto the route. The HUD shows the next note when its marker is within 150 m ahead and advances after the car passes the marker by more than 9 m. The cue stays visible near its marker even after the displayed distance rounds to zero. The voice channel announces the same cue once on approach. It plays the bundled Russian recording that matches the direction and grade and respects the game's mute and pause controls. Recovery resets calls whose markers are again outside the 150 m lookahead. [Note selection](../scripts/rally.gd) · [HUD rendering](../scripts/rally_hud.gd) · [Voice playback](../scripts/rally_sound.gd)
 
 ## Try it on High Pass
 
